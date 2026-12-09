@@ -1,0 +1,25 @@
+{
+  "documents": [
+    {"id": "apple-fy2024", "issuer": "Apple", "file": "source-pdfs/apple-fy2024.pdf", "sha256": "af9646018330484238d357f1168ae74194fd768f4ea9921e4b2828c88309320c"},
+    {"id": "beigene-fy2024", "issuer": "BeiGene", "file": "source-pdfs/beigene-fy2024.pdf", "sha256": "baed587307e00089d058c8f83e21e3482be415385c11b194bf6937a7638e92b7"},
+    {"id": "mdf-fy2024", "issuer": "Management and Development Foundation MDF", "file": "source-pdfs/mdf-fy2024.pdf", "sha256": "3d9e2a59bf6f10b3cbd150a2bd34e3212455a57bd65cf4960cbfaea16bfffc76"},
+    {"id": "el-paso-fy2024", "issuer": "El Paso Employees Retirement Trust", "file": "source-pdfs/el-paso-fy2024.pdf", "sha256": "951fa11812f5b69b502ad905c559395c76aee110a3b3fe2e35157c32506f6341"}
+  ],
+  "questions": [
+    {"id": "apple-other-income", "question": "What was Apple's other income or expense, net, for the twelve months ended September 30, 2023? Include the sign, currency and scale."},
+    {"id": "beigene-operating-and-financing", "question": "In BeiGene's consolidated statements of cash flows, what is the combined net cash flow from operating and financing activities for the year ended December 31, 2024? Give both signed amounts and the total, with currency and scale."},
+    {
+      "id": "mdf-balance-sheet-cash",
+      "question": "What cash and bank balance does the Management and Development Foundation report in its statement of financial position as of June 30, 2024? Include the currency.",
+      "scan_units": {
+        "currency": "PKR",
+        "currency_aliases": ["pkr", "pakistani rupees", "rupees"],
+        "scale": "units",
+        "label": "Pakistani rupees",
+        "header_pattern": "note rupees rupe[ec]s",
+        "cell": {"row": "Cash and Bank Balance", "year": "2024", "comparison_year": "2023"}
+      }
+    },
+    {"id": "el-paso-actual-allocation", "question": "In the El Paso Employees Retirement Trust report, what whole percentage does the Actual Asset Allocation pie chart show for private equity on August 31, 2024?"}
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "id": "el-paso-retirement-fy2024-private-equity-pie-chart",
+  "source_url": "https://www.eppension.org/documents/fund-overview/2024-Annual-Comprehensive-Financial-Report.pdf",
+  "source_file": "storage/el-paso-retirement-fy2024-financial-report.pdf",
+  "source_sha256": "951fa11812f5b69b502ad905c559395c76aee110a3b3fe2e35157c32506f6341",
+  "pdf_page": 92,
+  "printed_page": 85,
+  "crop_points": [
+    169,
+    150,
+    466,
+    605
+  ],
+  "crop_kind": "chart",
+  "render_dpi": 180,
+  "question": "What whole percentage does the Actual Asset Allocation pie chart show for private equity on August 31, 2024?"
+}

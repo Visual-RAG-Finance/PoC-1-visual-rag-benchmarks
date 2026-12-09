@@ -1,0 +1,64 @@
+{
+  "documents": [
+    {
+      "id": "microsoft-fy2024",
+      "issuer": "Microsoft",
+      "file": "source-pdfs/microsoft-fy2024.pdf",
+      "sha256": "9a86bef8c4fbde1d44fc03aeb0eb08c296bd596a4b8bde9cc2263d5fd3e2585d",
+      "source_url": "https://www.microsoft.com/investor/reports/ar24/"
+    },
+    {
+      "id": "amazon-fy2024",
+      "issuer": "Amazon",
+      "file": "source-pdfs/amazon-fy2024.pdf",
+      "sha256": "d6c8919af431fbf38d5d92f2060ba8f45d084f26495c6f17ce81232102977908",
+      "source_url": "https://ir.aboutamazon.com/annual-reports-proxies-and-shareholder-letters/default.aspx?year=2024"
+    },
+    {
+      "id": "cambodia-fy2024",
+      "issuer": "Cambodia",
+      "file": "source-pdfs/cambodia-fy2024.pdf",
+      "sha256": "e348e1cabd8193b47a0d0839f30303451e75ed467508445bae295f90a6ccd971",
+      "source_url": "https://www.treasury.gov.kh/media/documents/FS_2024.pdf"
+    },
+    {
+      "id": "mdf-fy2024",
+      "issuer": "Management and Development Foundation MDF",
+      "file": "source-pdfs/mdf-fy2024.pdf",
+      "sha256": "3d9e2a59bf6f10b3cbd150a2bd34e3212455a57bd65cf4960cbfaea16bfffc76",
+      "source_url": "https://www.mdfpk.org/documents/auditreports/Annual-Audit-Report-2023-2024.pdf"
+    }
+  ],
+  "questions": [
+    {
+      "id": "microsoft-investing-change",
+      "question": "In Microsoft's cash flows statement, how much did signed net cash used in investing change from FY2023 to FY2024? Give both signed input amounts and the 2024-minus-2023 change with currency and scale."
+    },
+    {
+      "id": "amazon-property-change",
+      "question": "In Note 3 of Amazon's annual report, how much did total property and equipment, net, increase from December 31, 2023 to December 31, 2024? Give the value for each year and the increase with currency and scale."
+    },
+    {
+      "id": "cambodia-ending-cash",
+      "question": "In Statement I, what amount does Cambodia report for cash at end of year in 2024? Include the currency and scale.",
+      "scan_units": {
+        "currency": "KHR",
+        "currency_aliases": ["khr", "riel", "riels", "cambodian riel", "cambodian riels"],
+        "scale": "million",
+        "label": "KHR",
+        "header_pattern": "amount in million riels"
+      }
+    },
+    {
+      "id": "mdf-ending-cash",
+      "question": "In the Management and Development Foundation's statement of cash flows, what were cash and cash equivalents at the end of the year ended 30 June 2024? Include the currency and scale.",
+      "scan_units": {
+        "currency": "PKR",
+        "currency_aliases": ["pkr", "pakistani rupees", "rupees"],
+        "scale": "units",
+        "label": "Pakistani rupees",
+        "header_pattern": "note rupees rupe[ec]s"
+      }
+    }
+  ]
+}

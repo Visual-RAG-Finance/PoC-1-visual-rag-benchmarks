@@ -1,0 +1,24 @@
+{
+  "id": "mdf-fy2024-cash-and-bank-balance-clean-scan",
+  "source_url": "https://www.mdfpk.org/documents/auditreports/Annual-Audit-Report-2023-2024.pdf",
+  "source_file": "storage/mdf-fy2024-audit-report.pdf",
+  "source_sha256": "3d9e2a59bf6f10b3cbd150a2bd34e3212455a57bd65cf4960cbfaea16bfffc76",
+  "pdf_page": 4,
+  "crop_points": [
+    32,
+    33,
+    558,
+    566
+  ],
+  "crop_kind": "table",
+  "render_dpi": 270,
+  "scan": {
+    "kind": "clean scan",
+    "embedded_text_word_count": 0,
+    "source_image_pixels": [
+      2136,
+      3154
+    ]
+  },
+  "question": "What cash and bank balance does Management and Development Foundation report as of June 30, 2024? Include the currency."
+}

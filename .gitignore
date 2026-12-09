@@ -1,0 +1,15 @@
+/.venv/
+/data/
+/runs/
+/poc-visual/storage/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+*.pdf
+*.traineddata
+*.gguf
+*.safetensors
+*.zip
+.env
+scoring.json
+*-Scoring.md

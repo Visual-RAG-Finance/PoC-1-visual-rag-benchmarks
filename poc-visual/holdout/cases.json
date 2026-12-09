@@ -1,0 +1,57 @@
+{
+  "sources": {
+    "apple-fy2025-10k.pdf": {
+      "sha256": "108590052c3ba5400c63660d787fe7ed4e43868292946d7a7facebe9ab7d1aab",
+      "pdf_url": "https://github.com/ayushkhandelwal123/Financial-Document-Extract-Workflow/blob/main/sample_document/appl_10k_fy2025_statements.pdf",
+      "issuer_filing": "https://www.sec.gov/Archives/edgar/data/320193/000032019325000079/aapl-20250927.htm"
+    },
+    "cambodia-fy2024-financial-statements.pdf": {
+      "sha256": "e348e1cabd8193b47a0d0839f30303451e75ed467508445bae295f90a6ccd971",
+      "pdf_url": "https://www.treasury.gov.kh/media/documents/FS_2024.pdf"
+    }
+  },
+  "cases": [
+    {
+      "id": "apple-financing-outflow",
+      "source": "apple-fy2025-10k.pdf",
+      "page": 36,
+      "crop_points": [15, 72, 600, 610],
+      "question": "What was Apple's net cash used in financing activities for the fiscal year ended September 27, 2025? Give the signed amount, currency, and scale."
+    },
+    {
+      "id": "cambodia-health-budget-variance",
+      "source": "cambodia-fy2024-financial-statements.pdf",
+      "page": 22,
+      "crop_points": [34, 59, 554, 559],
+      "question": "In Statement IV, what was the Ministry of Health's actual-minus-final-budget difference for 2024? Give the signed amount, currency, and scale."
+    },
+    {
+      "id": "apple-chart-numeric-value",
+      "source": "apple-fy2025-10k.pdf",
+      "page": 23,
+      "crop_points": [12, 133, 598, 521],
+      "question": "On Apple's stock-performance page, what was the value in US dollars of the Dow Jones U.S. Technology Total Stock Market Index series in September 2025?"
+    },
+    {
+      "id": "apple-chart-legend-line",
+      "source": "apple-fy2025-10k.pdf",
+      "page": 23,
+      "crop_points": [70, 134, 542, 451],
+      "question": "In the legend of Apple's five-year cumulative total return chart, which series is drawn with an unbroken solid line?"
+    },
+    {
+      "id": "cambodia-scan-financing-flow",
+      "source": "cambodia-fy2024-financial-statements.pdf",
+      "page": 18,
+      "crop_points": [76, 35, 530, 507],
+      "question": "According to Statement I, what was Cambodia's net cash flow from financing activities for 2024? Include the currency and scale."
+    },
+    {
+      "id": "cambodia-scan-ending-cash",
+      "source": "cambodia-fy2024-financial-statements.pdf",
+      "page": 18,
+      "crop_points": [76, 35, 530, 507],
+      "question": "What amount does the Cash at End of Year row of Statement I show for 2024? Include the currency and scale."
+    }
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "id": "msc-fy2024-free-cash-flow-bar-chart",
+  "source_url": "https://filecache.investorroom.com/ir1_mscdirect/691/MSC_General_Investor_Presentation_Fiscal_2024_Q4.pdf",
+  "source_file": "storage/msc-fy2024-investor-presentation.pdf",
+  "source_sha256": "32bf1cd224fbeaf3eeb4cef040d68cf219178cc1b2f29fb799c22241e790ad43",
+  "pdf_page": 17,
+  "crop_points": [
+    334,
+    144,
+    748,
+    294
+  ],
+  "crop_kind": "chart",
+  "render_dpi": 180,
+  "question": "According to the Year to Date bar chart, what was MSC Industrial Supply's free cash flow for fiscal 2024? Include the unit."
+}

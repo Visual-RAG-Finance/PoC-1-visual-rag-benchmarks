@@ -1,0 +1,28 @@
+{
+  "id": "beigene-fy2024-cash-flow-across-pages",
+  "source_url": "https://www1.hkexnews.hk/listedco/listconews/sehk/2025/0327/2025032701037.pdf",
+  "source_file": "storage/beigene-fy2024.pdf",
+  "source_sha256": "baed587307e00089d058c8f83e21e3482be415385c11b194bf6937a7638e92b7",
+  "pages": [
+    {
+      "pdf_page": 6,
+      "crop_points": [
+        34,
+        34,
+        568,
+        622
+      ]
+    },
+    {
+      "pdf_page": 7,
+      "crop_points": [
+        34,
+        34,
+        568,
+        622
+      ]
+    }
+  ],
+  "render_dpi": 180,
+  "question": "Using the two pages of BeiGene's consolidated cash-flow statement, what is the combined net cash flow from operating and financing activities for the year ended December 31, 2024? Show the two amounts, their signs, and the total in USD thousands."
+}

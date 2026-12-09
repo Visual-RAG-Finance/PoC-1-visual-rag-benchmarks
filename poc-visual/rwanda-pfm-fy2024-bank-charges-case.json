@@ -1,0 +1,16 @@
+{
+  "id": "rwanda-pfm-fy2024-bank-charges-bordered-table",
+  "source_url": "https://documents1.worldbank.org/curated/en/099030525100037771/pdf/P164807-cc8a05e6-1c2f-43af-8c65-fbf05a712e93.pdf",
+  "source_file": "storage/rwanda-pfm-fy2024-audit-report.pdf",
+  "source_sha256": "a484412a657a75b09fa44ab6cd987cdc76b3ad5b8c332a136ea27213ee5aa332",
+  "pdf_page": 19,
+  "crop_points": [
+    92,
+    474,
+    512,
+    705
+  ],
+  "crop_kind": "table",
+  "render_dpi": 270,
+  "question": "In the Goods and services table, how much did Rwanda's Public Finance Management Reform Project report in bank charges for the 12 months ended June 30, 2024? Include the currency."
+}
