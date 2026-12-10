@@ -3,7 +3,7 @@ import runpy
 from pathlib import Path
 from urllib.error import URLError
 
-SCRIPT = Path(__file__).resolve().parents[1] / "poc-visual" / "holdout" / "retest_two_cases.py"
+SCRIPT = Path(__file__).resolve().parents[1] / "src" / "evaluation" / "holdout_retest.py"
 RETEST = runpy.run_path(str(SCRIPT))
 
 

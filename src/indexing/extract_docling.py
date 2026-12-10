@@ -17,7 +17,9 @@ def main() -> None:
     parser.add_argument("--artifacts-path", type=Path, help="Use a downloaded Docling model cache.")
     args = parser.parse_args()
 
-    case_paths = args.cases or sorted(Path(__file__).parent.glob("*-case.json"))
+    case_paths = args.cases or sorted(
+        (Path(__file__).resolve().parents[2] / "data" / "cases").glob("*-case.json")
+    )
     cases = []
     for path in case_paths:
         case_path = path.resolve()

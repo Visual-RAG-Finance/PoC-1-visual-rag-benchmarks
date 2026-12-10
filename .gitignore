@@ -1,15 +1,32 @@
+# Python / uv
 /.venv/
-/data/
-/runs/
-/poc-visual/storage/
 __pycache__/
+*.py[cod]
+*.egg-info/
 .pytest_cache/
 .ruff_cache/
+
+# Large PoC data, local PDFs, OCR data & run outputs
+/data/pilot/
+/data/regression/
+/data/holdout/source-pdfs/
+/data/holdout/tessdata/
+/data/cases/storage/
+/runs/
+/results/*
+!/results/.gitkeep
 *.pdf
+!/data/pdfs/*.pdf
 *.traineddata
 *.gguf
 *.safetensors
 *.zip
+
+# Environment, secrets & private scoring keys
 .env
 scoring.json
 *-Scoring.md
+
+# OS / IDE
+.DS_Store
+Thumbs.db

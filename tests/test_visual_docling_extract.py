@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-SCRIPT = Path(__file__).resolve().parents[1] / "poc-visual" / "extract_docling.py"
+SCRIPT = Path(__file__).resolve().parents[1] / "src" / "indexing" / "extract_docling.py"
 
 
 @pytest.fixture

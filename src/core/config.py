@@ -1,0 +1,21 @@
+"""Shared repository paths and verification constants."""
+
+import hashlib
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+DATA_DIR = ROOT / "data"
+CASES_DIR = DATA_DIR / "cases"
+SUITES_DIR = DATA_DIR / "suites"
+HOLDOUT_DIR = DATA_DIR / "holdout"
+RESULTS_DIR = ROOT / "results"
+PAGE_RETRIEVAL_RUNNER = ROOT / "src" / "retrieval" / "page_retrieval.py"
+
+SUITES = {"pilot": "pilot.json", "regression": "regression.json"}
+OCR_SHA256 = "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2"
+
+
+def sha256(path: Path) -> str:
+    """Compute the SHA-256 hex digest of a file."""
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()

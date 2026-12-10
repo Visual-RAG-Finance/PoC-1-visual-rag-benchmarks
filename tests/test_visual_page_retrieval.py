@@ -5,7 +5,9 @@ from pathlib import Path
 
 import pytest
 
-RUNNER = Path(__file__).resolve().parents[1] / "poc-visual/holdout/page_retrieval/run_page_check.py"
+ROOT = Path(__file__).resolve().parents[1]
+SUITES_DIR = ROOT / "data" / "suites"
+RUNNER = ROOT / "src" / "retrieval" / "page_retrieval.py"
 runner = runpy.run_path(str(RUNNER))
 verify = runner["verified_answer"]
 verify_set = runner["verified_page_set"]
@@ -80,7 +82,7 @@ def test_continued_statement_adds_matching_page_from_same_document():
 
 SCAN_UNITS = next(
     case["scan_units"]
-    for case in json.loads(RUNNER.with_name("regression_inputs.json").read_bytes())["questions"]
+    for case in json.loads((SUITES_DIR / "regression.json").read_bytes())["questions"]
     if case["id"] == "mdf-balance-sheet-cash"
 )
 
@@ -179,7 +181,7 @@ def test_retrieval_prefers_named_statement_heading_over_contents_and_wrong_issue
 def test_cambodia_scan_requires_million_riels_and_keeps_pdf_citation():
     units = next(
         case["scan_units"]
-        for case in json.loads(RUNNER.with_name("inputs.json").read_bytes())["questions"]
+        for case in json.loads((SUITES_DIR / "pilot.json").read_bytes())["questions"]
         if case["id"] == "cambodia-ending-cash"
     )
     evidence = {"source": "cambodia-fy2024", "page": 18}
@@ -245,3 +247,16 @@ def test_uses_same_page_crop_on_retry_after_wrong_cell(monkeypatch):
     assert "36,996,605" not in sent[1]["content"]
     assert record["answer"] == "36,996,605 Pakistani rupees"
     assert record["citation"] == {"source": "report", "page": 4}
+
+
+def test_benchmark_entrypoint_paths_exist():
+    from src.core.config import CASES_DIR, HOLDOUT_DIR
+    from src.evaluation import benchmark as eval_benchmark
+
+    root_shim = runpy.run_path(str(ROOT / "run_benchmark.py"))
+    assert eval_benchmark.RUNNER.is_file()
+    assert root_shim["RUNNER"] == eval_benchmark.RUNNER
+    for filename in eval_benchmark.SUITES.values():
+        assert (eval_benchmark.SUITES_DIR / filename).is_file()
+    assert (HOLDOUT_DIR / "cases.json").is_file()
+    assert len(list(CASES_DIR.glob("*-case.json"))) == 8
