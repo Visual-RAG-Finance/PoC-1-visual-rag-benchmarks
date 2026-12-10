@@ -505,7 +505,9 @@ def main() -> None:
         parser.error(f"Unknown question ID: {args.case}")
     documents = {doc["id"]: root / doc["file"] for doc in manifest["documents"]}
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    with args.output.open("x", encoding="utf-8") as output:
+    # Keep LF so the checksum recorded by the benchmark matches the file Git stores
+    # under `* text=auto eol=lf`; Windows text mode would otherwise write CRLF.
+    with args.output.open("x", encoding="utf-8", newline="\n") as output:
         database = sqlite3.connect(":memory:")
         try:
             index = index_pdfs(database, manifest["documents"], root)
