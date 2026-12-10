@@ -1,0 +1,8 @@
+﻿Command:
+python run_benchmark.py --commit 434023ce7540c97d2c6ac6ed0c3528c1f0171159 --suite pilot --input-dir data/pilot
+
+Python: 3.12.10
+PyMuPDF: 2.2
+Ollama: 0.40.21
+qwen3:4b (359d7dd4bcda)
+qwen2.5vl:3b (fb90415cde1e)
