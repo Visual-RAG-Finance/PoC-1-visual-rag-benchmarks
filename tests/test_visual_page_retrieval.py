@@ -1,6 +1,8 @@
+import hashlib
 import json
 import runpy
 import sqlite3
+import sys
 from pathlib import Path
 
 import pytest
@@ -247,6 +249,54 @@ def test_uses_same_page_crop_on_retry_after_wrong_cell(monkeypatch):
     assert "36,996,605" not in sent[1]["content"]
     assert record["answer"] == "36,996,605 Pakistani rupees"
     assert record["citation"] == {"source": "report", "page": 4}
+
+
+def test_jsonl_output_uses_lf_and_recorded_checksum_matches(tmp_path, monkeypatch):
+    from src.evaluation import benchmark as eval_benchmark
+
+    manifest = tmp_path / "inputs.json"
+    manifest.write_text(
+        json.dumps(
+            {
+                "documents": [],
+                "questions": [{"id": "noop", "question": "What is the amount?"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    output = tmp_path / "responses.jsonl"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "page_retrieval.py",
+            "--manifest",
+            str(manifest),
+            "--input-dir",
+            str(tmp_path),
+            "--output",
+            str(output),
+            "--retrieve-only",
+        ],
+    )
+    monkeypatch.setitem(runner["index_pdfs"].__globals__, "index_pdfs", lambda *args: [])
+    monkeypatch.setitem(runner["rank"].__globals__, "rank", lambda *args: [])
+
+    runner["main"]()
+
+    data = output.read_bytes()
+    assert b"\r\n" not in data
+    assert data.endswith(b"\n")
+    records = [json.loads(line) for line in data.decode("utf-8").splitlines()]
+    assert [record["type"] for record in records] == ["index", "query"]
+
+    recorded = eval_benchmark.sha256(output)
+    run_json = tmp_path / "run.json"
+    run_json.write_text(json.dumps({"responses_sha256": recorded}), encoding="utf-8")
+    assert json.loads(run_json.read_text(encoding="utf-8"))["responses_sha256"] == recorded
+    # Git stores this repository's text files with LF. The recorded checksum must
+    # therefore match the LF-normalized bytes on Windows too.
+    assert recorded == hashlib.sha256(data.replace(b"\r\n", b"\n")).hexdigest()
 
 
 def test_benchmark_entrypoint_paths_exist():
