@@ -83,6 +83,8 @@ Our architecture has two main flows. **PoC 1 owns the ingestion parsing/OCR/VLM 
 
 ## 6. Team Sync & Pre-PR Workflow
 
+For each run, use [docs/RUN_WORKFLOW.md](docs/RUN_WORKFLOW.md). New run requests use the [Benchmark run issue template](.github/ISSUE_TEMPLATE/benchmark-run.md). Before submitting evidence, run `python -m src.evaluation.check_evidence` with the issue's exact commit, suite, case selection, and modes. A successful evidence check means the files are ready for review. The reviewer still scores the raw answers and citations.
+
 1. **Before coding:** Pull latest `main`, check Jira (`SCRUM-198`–`SCRUM-201`), and follow [docs/PROJECT_STRUCTURE.md](docs/PROJECT_STRUCTURE.md) for where new code/manifests belong.
 2. **Before opening a code PR:**
    - Run `python -m pytest -q` (CPU-only, no Ollama or PDFs required — must stay 100% green).

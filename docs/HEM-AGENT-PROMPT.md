@@ -19,4 +19,6 @@ A completed case with a wrong or incomplete model answer is a benchmark result. 
 
 ## Submit the results
 
+Follow [RUN_WORKFLOW.md](RUN_WORKFLOW.md) to check the evidence before submitting it. Use `python -m src.evaluation.check_evidence` with the full commit SHA, suite, case selection, and modes agreed in the issue. Include the check output in the PR. If it fails, report the failure in the issue and wait for review. A model's wrong answer remains available for scoring.
+
 Open a results pull request linked to the issue, with the run’s `run.json`, `runner.log`, and `responses.jsonl` under `evidence/<run-id>/` if those files were produced. Include the Ollama version and the relevant `ollama list` rows for answer-generation runs. Leave answer scoring to Tin.
