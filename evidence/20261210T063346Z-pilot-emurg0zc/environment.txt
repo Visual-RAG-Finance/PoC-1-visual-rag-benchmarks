@@ -1,0 +1,9 @@
+﻿Command:
+python run_benchmark.py --commit 289e317a8bd08906e6454504789804862e5854de --suite pilot --input-dir data/pilot --case cambodia-ending-cash
+
+Interpreter:
+Python 3.12.10; PyMuPDF 2.2 (same as run.json environment)
+
+Ollama:
+ollama version is 0.40.21
+qwen2.5vl:3b    fb90415cde1e    3.2 GB    2 days ago
