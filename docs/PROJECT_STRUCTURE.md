@@ -13,7 +13,6 @@ PoC-1-visual-rag-benchmarks/
 ├── .gitattributes
 ├── .gitignore
 ├── AGENTS.md                            # Shared team & AI agent context, rules, Jira status & pipeline ownership
-├── CLAUDE.md                            # Pointer to AGENTS.md for Claude/agent tools
 ├── pyproject.toml                       # Project metadata, ruff lint rules, pytest config
 ├── README.md                            # Setup, approved benchmark run workflow & PR rules
 ├── requirements.txt                     # Runtime dependency (PyMuPDF)
@@ -66,7 +65,7 @@ PoC-1-visual-rag-benchmarks/
 
 | Folder / File | Responsibility | Tracked in Git? |
 | --- | --- | --- |
-| `AGENTS.md`, `CLAUDE.md` | Shared teammate & AI-agent context: PoC 1 mission, Eraser pipeline ownership, Jira status (`SCRUM-198`–`201`), and non-negotiable rules. | Yes |
+| `AGENTS.md` | Shared teammate & AI-agent context: PoC 1 mission, Eraser pipeline ownership, Jira status (`SCRUM-198`–`201`), and non-negotiable rules. | Yes |
 | `run_benchmark.py` | Thin root CLI entrypoint forwarding directly to `src.evaluation.benchmark`. Keeps root invocations simple. | Yes |
 | `src/core/` | Shared repository path constants (`ROOT`, `DATA_DIR`, `CASES_DIR`, `SUITES_DIR`, `HOLDOUT_DIR`, `RESULTS_DIR`), suite registry, and checksum helpers. | Yes |
 | `src/indexing/` | Offline per-case preparation: rendering page/crop PNGs, generating the tilted scan fixture, and extracting digital PDFs with Docling TableFormer. | Yes |
@@ -75,7 +74,7 @@ PoC-1-visual-rag-benchmarks/
 | `data/cases/` | Single-case manifests (`*-case.json`) describing PDF hashes, target pages, crop coordinates, and scan metadata. | Yes (`*.json` only; `storage/` ignored) |
 | `data/suites/` | Full-PDF multi-document benchmark suites (`pilot.json`, `regression.json`) with document SHA-256s and questions. | Yes |
 | `data/holdout/` | Legacy page-given holdout manifest (`cases.json`). | Yes (`cases.json` only; PDFs/OCR ignored) |
-| `data/pdfs/` | Optional local working folder for downloaded source PDFs. | `.gitkeep` only (`*.pdf` ignored) |
+| `data/pdfs/` | Seven shared source PDFs tracked with Git LFS. The pilot and regression runners use the separate input packs listed below. | Git LFS pointers and PDF objects |
 | `data/pilot/`, `data/regression/` | Runtime dataset packs (`source-pdfs/` and `tessdata/eng.traineddata`) required when running `run_benchmark.py`. | No (gitignored) |
 | `docs/` | Operator/agent instructions (`HEM-AGENT-PROMPT.md`), architecture guides, and future PoC findings reports. | Yes |
 | `results/` | Timestamped benchmark run directories (`run.json`, `runner.log`, `responses.jsonl`) created by `src.evaluation.benchmark`. | `.gitkeep` only (`results/*` ignored) |
@@ -175,3 +174,9 @@ python -m src.indexing.prepare_case --help
 # 3. Verify no PDFs, local datasets, or run artifacts are staged
 git status -s
 ```
+
+## Run requests and evidence checks
+
+Use [RUN_WORKFLOW.md](RUN_WORKFLOW.md) to continue a run. Each run issue records the agreed options, and the [Benchmark run template](../.github/ISSUE_TEMPLATE/benchmark-run.md) supplies the request fields.
+
+The module `src/evaluation/check_evidence.py` reads the submitted run folder and approved Git files. It checks the requested cases, document IDs, recorded hashes, modes, completion, and blocked calls. Run it with `python -m src.evaluation.check_evidence --help` for arguments. It leaves the evidence available for the reviewer to score.

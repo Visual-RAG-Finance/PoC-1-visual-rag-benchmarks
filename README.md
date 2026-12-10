@@ -8,7 +8,6 @@ For teammates and AI agents: start with [AGENTS.md](AGENTS.md) (shared context, 
 
 ```text
 ├── AGENTS.md                        # Shared team & AI-agent context, rules & pipeline scope
-├── CLAUDE.md                        # Pointer to AGENTS.md
 ├── pyproject.toml                   # Project metadata, ruff & pytest config
 ├── run_benchmark.py                 # Root CLI shim -> src.evaluation.benchmark
 ├── src/
@@ -55,6 +54,8 @@ You can also invoke the module directly via `python -m src.evaluation.benchmark 
 The runner refuses a different SHA, local edits, or inputs with mismatched checksums. It writes a new folder under `results/` for each attempt with `run.json`, `runner.log`, and `responses.jsonl` if the runner reaches the output stage. The JSON records the suite, selected cases, input hashes, environment, and hash of the responses. Keep partial responses and logs on failures. The exit code describes whether the process completed. Review the individual records and score the answer, units, and citation using the private answer key.
 
 ## Share results for review
+
+Use the Benchmark run issue template to agree on each run. Follow [the run workflow](docs/RUN_WORKFLOW.md) for the evidence check and PR submission. The checker also accepts run folders from the original runner at commit `289e317` when given its full SHA.
 
 1. Open an issue for the run with the reviewed SHA, suite, and case IDs. Put any proposed runner or test changes in a separate pull request.
 2. Hem runs the agreed commit (following `docs/HEM-AGENT-PROMPT.md`) and opens a results pull request linked to that issue. Put the three files from the run folder under `evidence/<run-id>/`. Include the output of `ollama --version` and the relevant rows of `ollama list` for model runs. Share evidence from the agreed benchmark corpus and check logs for personal paths or private data before posting. If you need to redact a log, disclose that in the PR and keep the original locally.
