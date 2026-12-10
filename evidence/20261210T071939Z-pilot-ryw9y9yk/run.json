@@ -1,0 +1,28 @@
+{
+  "commit": "434023ce7540c97d2c6ac6ed0c3528c1f0171159",
+  "suite": "pilot",
+  "case_ids": [
+    "cambodia-ending-cash"
+  ],
+  "retrieve_only": false,
+  "multiple_pages": false,
+  "started_utc": "2026-12-10T07:19:39.819093+00:00",
+  "environment": {
+    "platform": "Windows-11-10.0.26300-SP0",
+    "python": "3.12.10",
+    "pymupdf": "2.2",
+    "sqlite": "3.49.1"
+  },
+  "runner_sha256": "2b5498fe6f1ea3ca1e2933fef33949d45917fbe2829e907bc09f1094c00c44bf",
+  "manifest_sha256": "b3d56cf8ac45ebd3619e713f9c23f4b420c6578b70ee68fc744d3d3b69817bcf",
+  "input_sha256": {
+    "source-pdfs/microsoft-fy2024.pdf": "9a86bef8c4fbde1d44fc03aeb0eb08c296bd596a4b8bde9cc2263d5fd3e2585d",
+    "source-pdfs/amazon-fy2024.pdf": "d6c8919af431fbf38d5d92f2060ba8f45d084f26495c6f17ce81232102977908",
+    "source-pdfs/cambodia-fy2024.pdf": "e348e1cabd8193b47a0d0839f30303451e75ed467508445bae295f90a6ccd971",
+    "source-pdfs/mdf-fy2024.pdf": "3d9e2a59bf6f10b3cbd150a2bd34e3212455a57bd65cf4960cbfaea16bfffc76",
+    "tessdata/eng.traineddata": "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2"
+  },
+  "finished_utc": "2026-12-10T07:20:20.260277+00:00",
+  "exit_code": 0,
+  "responses_sha256": "20d36505b52f8bef6b89d952ca635b488c877b014f2af5cfba843ae27d794fd8"
+}
