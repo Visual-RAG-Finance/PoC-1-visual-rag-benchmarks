@@ -1,0 +1,31 @@
+{
+  "commit": "434023ce7540c97d2c6ac6ed0c3528c1f0171159",
+  "suite": "regression",
+  "case_ids": [
+    "apple-other-income",
+    "beigene-operating-and-financing",
+    "mdf-balance-sheet-cash",
+    "el-paso-actual-allocation"
+  ],
+  "retrieve_only": false,
+  "multiple_pages": true,
+  "started_utc": "2026-12-10T07:48:53.087837+00:00",
+  "environment": {
+    "platform": "Windows-11-10.0.26300-SP0",
+    "python": "3.12.10",
+    "pymupdf": "2.2",
+    "sqlite": "3.49.1"
+  },
+  "runner_sha256": "2b5498fe6f1ea3ca1e2933fef33949d45917fbe2829e907bc09f1094c00c44bf",
+  "manifest_sha256": "c4f50d84cde1689e108f3212dbc6bd4057b92b80163d468496bd4ae1bbe0bba1",
+  "input_sha256": {
+    "source-pdfs/apple-fy2024.pdf": "af9646018330484238d357f1168ae74194fd768f4ea9921e4b2828c88309320c",
+    "source-pdfs/beigene-fy2024.pdf": "baed587307e00089d058c8f83e21e3482be415385c11b194bf6937a7638e92b7",
+    "source-pdfs/mdf-fy2024.pdf": "3d9e2a59bf6f10b3cbd150a2bd34e3212455a57bd65cf4960cbfaea16bfffc76",
+    "source-pdfs/el-paso-fy2024.pdf": "951fa11812f5b69b502ad905c559395c76aee110a3b3fe2e35157c32506f6341",
+    "tessdata/eng.traineddata": "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2"
+  },
+  "finished_utc": "2026-12-10T07:51:43.945056+00:00",
+  "exit_code": 0,
+  "responses_sha256": "c31f4b569e4fa464c90ceeea70eb361e4696b08718325d9a30a7c0f52e97bf49"
+}
