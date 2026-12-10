@@ -2,6 +2,10 @@
 
 Standalone tests for the English financial PDF proof of concept. The full-PDF runner retrieves candidate pages, chooses the text or vision route, and records citations and raw model replies for review.
 
+## Reviewed PoC findings
+
+Read [the final findings](docs/visual-findings.md) for the feasibility verdict, source evidence, and limitations. The two integrated batches at reviewed code `434023c` scored 7/8 strict final passes after built-in correction; this is a result on eight selected cases, not a production accuracy estimate. The report also audits the earlier 32-record model comparison and corrects the 7B Apple currency score.
+
 ## Project Structure (`src/` & `data/`)
 
 For teammates and AI agents: start with [AGENTS.md](AGENTS.md) (shared context, pipeline ownership, Jira status, and rules) and [docs/PROJECT_STRUCTURE.md](docs/PROJECT_STRUCTURE.md) (detailed module responsibilities and contribution guide).
