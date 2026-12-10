@@ -1,0 +1,5 @@
+﻿Command:
+python -m src.evaluation.check_evidence results/20261210T071939Z-pilot-ryw9y9yk --commit 434023ce7540c97d2c6ac6ed0c3528c1f0171159 --suite pilot --case cambodia-ending-cash
+
+Output:
+Evidence is complete for review. Answer and citation scoring is still pending.
