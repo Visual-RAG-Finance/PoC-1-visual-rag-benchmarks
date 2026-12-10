@@ -45,7 +45,7 @@ Our architecture has two main flows. **PoC 1 owns the ingestion parsing/OCR/VLM 
 | `SCRUM-198` | Taing Sothyvan | **Done** | 8 edge-case PDF manifests (`data/cases/*-case.json`) + `prepare_case.py` + `make_tilted_scan.py`. |
 | `SCRUM-199` | Taing Sothyvan | **In Progress** | Docling TableFormer + Tesseract OCR -> `Qwen3` (`4b`/`8b`) baseline (`5/8` pass on `4b` and `8b`; fails MSC raster bar chart, El Paso pie chart, MDF tilted scan). |
 | `SCRUM-200` | HEM Eamsocheat | **In Progress** *(measurements logged Dec 7)* | PyMuPDF crops -> `Qwen2.5-VL` (`7/8` on `3b` at +4.3 GB VRAM / 5.9 s mean; `8/8` on `7b` at +6.5 GB VRAM / 11% CPU spill / 33.8 s mean; `3b` missed Apple `-565` as `+269`). |
-| `SCRUM-201` | HEM Eamsocheat | **To Do** *(draft logged Dec 7)* | Synthesize head-to-head verdict & two-sided routing rule in `visual-findings.md` (note: Dec 7 comments reference `poc/scrum-199-visual-baseline` commit `cb440bf` in the main team repo; bring finalized `visual-findings.md` here when ready). |
+| `SCRUM-201` | HEM Eamsocheat | **Done** *(Run 3 audited Dec 10)* | Synthesized head-to-head verdict & two-sided routing rule in [docs/visual-findings.md](docs/visual-findings.md) and [data/CAPSTONE_CROSS_STORY_COMPARISON.md](data/CAPSTONE_CROSS_STORY_COMPARISON.md): **`80.0%` strict (`16/20`, `95.0%` w/ partial)** vs. PoC 3 `30.0%` (`2.67×`), **`95.0%` Hit@5** (`0.867` MRR) on CPU FTS5, **`3/3` (`100%`)** calculation via AST Python calculator, **`4/4` (`100%`)** scanned_page, **`4/4` (`100%`)** refusal across all tracks, `64.60s` CPU indexing (`2.07 MB`), `2.85 GB` (`2,921 MiB`) live peak VRAM. |
 
 **Current two-sided routing rule from `SCRUM-200`/`201`:**
 - Selectable text + ruled tables / vector chart labels → **Text route (`Qwen3`)**
@@ -74,6 +74,8 @@ Our architecture has two main flows. **PoC 1 owns the ingestion parsing/OCR/VLM 
 | Setup, approved run commands & PR evidence workflow | [README.md](README.md) |
 | Folder layout, module guide & teammate cookbook | [docs/PROJECT_STRUCTURE.md](docs/PROJECT_STRUCTURE.md) |
 | Operator / agent instructions for running reviewed benchmarks | [docs/HEM-AGENT-PROMPT.md](docs/HEM-AGENT-PROMPT.md) |
+| SCRUM-201 visual reading & routing findings report | [docs/visual-findings.md](docs/visual-findings.md) |
+| Cross-story 450-page Capstone scorecard | [data/CAPSTONE_CROSS_STORY_COMPARISON.md](data/CAPSTONE_CROSS_STORY_COMPARISON.md) |
 | Shared paths, suite registry & OCR checksum | [src/core/config.py](src/core/config.py) |
 | Page/crop rendering, tilted scan & Docling extraction | [src/indexing/](src/indexing/) |
 | Full-PDF FTS5/OCR retrieval, routing & citation verification | [src/retrieval/page_retrieval.py](src/retrieval/page_retrieval.py) |

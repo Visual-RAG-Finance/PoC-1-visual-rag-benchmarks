@@ -5,6 +5,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 DATA_DIR = ROOT / "data"
+PDFS_DIR = DATA_DIR / "pdfs"
+TESSDATA_DIR = DATA_DIR / "tessdata"
+QUESTIONS_PATH = DATA_DIR / "questions.json"
 CASES_DIR = DATA_DIR / "cases"
 SUITES_DIR = DATA_DIR / "suites"
 HOLDOUT_DIR = DATA_DIR / "holdout"

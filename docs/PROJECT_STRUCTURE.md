@@ -35,6 +35,7 @@ PoC-1-visual-rag-benchmarks/
 │   └── evaluation/                      # Benchmark entrypoints & holdout evaluation
 │       ├── __init__.py
 │       ├── benchmark.py                 # Clean-checkout, checksum-verified runner writing to results/
+│       ├── capstone_benchmark.py        # 7-PDF (450p) / 24-question cross-story dual-route runner
 │       └── holdout_retest.py            # Legacy page-given retest runner (2 holdout cases)
 ├── data/
 │   ├── cases/                           # 8 single-case edge-case manifests (*-case.json)
@@ -51,10 +52,17 @@ PoC-1-visual-rag-benchmarks/
 │   └── regression/                      # (gitignored) Regression pack source-pdfs/ & tessdata/
 ├── docs/
 │   ├── HEM-AGENT-PROMPT.md              # Agent instructions for running reviewed-commit benchmarks
-│   └── PROJECT_STRUCTURE.md             # This architecture & teammate contribution guide
+│   ├── POC1_IMPROVEMENT_PLAN.md         # Self-contained upgrade plan for 450p Capstone Run 2
+│   ├── PROJECT_STRUCTURE.md             # This architecture & teammate contribution guide
+│   ├── visual-findings.md               # SCRUM-201 technical findings & production routing verdict
+│   └── reports/                         # Advisor-ready reports, story run & next-steps pack
+│       ├── ADVISOR_EXECUTIVE_REPORT.md  # Plain-English advisor verdict, scorecard & Q&A defense
+│       ├── NEXT_IMPROVEMENTS_ROADMAP.md # Prioritized next steps, Jira copy & Eraser sync
+│       └── STORY_RUN_JOURNEY.md         # Chronological Run 1 -> Run 2 -> Run 3 & 24-Q audit
 ├── results/
 │   └── .gitkeep                         # Benchmark run folders written here (outputs gitignored)
 └── tests/
+    ├── test_capstone_benchmark.py       # Unit tests for 450p capstone runner, metrics & gating
     ├── test_visual_docling_extract.py   # Unit tests for Docling extraction script
     ├── test_visual_holdout_retest.py    # Unit tests for holdout scan retry & verification logic
     └── test_visual_page_retrieval.py    # Unit tests for citations, FTS5 ranking, scan units & paths
@@ -77,7 +85,7 @@ PoC-1-visual-rag-benchmarks/
 | `data/holdout/` | Legacy page-given holdout manifest (`cases.json`). | Yes (`cases.json` only; PDFs/OCR ignored) |
 | `data/pdfs/` | Optional local working folder for downloaded source PDFs. | `.gitkeep` only (`*.pdf` ignored) |
 | `data/pilot/`, `data/regression/` | Runtime dataset packs (`source-pdfs/` and `tessdata/eng.traineddata`) required when running `run_benchmark.py`. | No (gitignored) |
-| `docs/` | Operator/agent instructions (`HEM-AGENT-PROMPT.md`), architecture guides, and future PoC findings reports. | Yes |
+| `docs/` | Operator/agent instructions (`HEM-AGENT-PROMPT.md`), architecture guides, upgrade plan (`POC1_IMPROVEMENT_PLAN.md`), technical findings (`visual-findings.md`), and advisor-ready reports (`docs/reports/`). | Yes |
 | `results/` | Timestamped benchmark run directories (`run.json`, `runner.log`, `responses.jsonl`) created by `src.evaluation.benchmark`. | `.gitkeep` only (`results/*` ignored) |
 | `tests/` | Fast, CPU-only `pytest` suite (mocked Ollama/Docling) verifying retrieval, validation, extraction, and repo paths. | Yes |
 
@@ -93,6 +101,7 @@ PoC-1-visual-rag-benchmarks/
 | `src/indexing/extract_docling.py` | `SCRUM-199` | Runs Docling TableFormer (`ACCURATE`, CPU, `do_ocr=False`) on digital case PDFs to produce Markdown evidence + metadata hash. | Reads `data/cases/*-case.json` (non-scan cases); writes `docling.md` + `docling.json` under `data/cases/storage/<case_id>/`. | `python -m src.indexing.extract_docling [cases...]` |
 | `src/retrieval/page_retrieval.py` | `SCRUM-199` / `SCRUM-200` | Indexes PDFs into in-memory SQLite FTS5 (PyMuPDF text + Tesseract OCR fallback), ranks candidate pages via BM25 + statement heading boost, routes text to `qwen3:4b` and image/scan pages to `qwen2.5vl:3b`, and enforces citation & scan-unit checks. | Reads suite manifest + `--input-dir` (`source-pdfs/`, `tessdata/`); writes JSONL records (`index` + per-case `query` results). | `python -m src.retrieval.page_retrieval --manifest ... --input-dir ... --output ...` |
 | `src/evaluation/benchmark.py` | `SCRUM-195` | Enforces clean git checkout, exact 40-char HEAD commit SHA, and PDF/Tesseract SHA-256 verification before invoking `page_retrieval.py`. | Reads `data/suites/<suite>.json` + `--input-dir`; creates `results/<timestamp>-<suite>-*/{run.json, runner.log, responses.jsonl}`. | `python run_benchmark.py --commit <SHA> --suite pilot --input-dir data/pilot` (or `python -m src.evaluation.benchmark ...`) |
+| `src/evaluation/capstone_benchmark.py` | `SCRUM-201` | Runs the 7-PDF (450-page) / 24-question Cross-Story benchmark (`PyMuPDF + Docling/Tesseract -> Qwen3` vs. `PyMuPDF crops -> Qwen2.5-VL`), computing `Hit@1`/`Hit@5`/`MRR`, refusal rate, latency, and RAM/VRAM telemetry. | Reads `data/pdfs/` + `data/questions.json` + `data/tessdata/eng.traineddata`; writes `results/<timestamp>-capstone-450p/{index.sqlite, responses.jsonl, summary.json, report.md}`. | `python -m src.evaluation.capstone_benchmark` |
 | `src/evaluation/holdout_retest.py` | `SCRUM-200` | Legacy page-given retest runner for `cambodia-health-budget-variance` (verified PDF cell arithmetic) and `cambodia-scan-ending-cash` (OCR unit header check + VLM crop retry). | Reads `data/holdout/cases.json` + `--input-dir`; writes JSONL to `--output`. | `python -m src.evaluation.holdout_retest --manifest data/holdout/cases.json --input-dir data/holdout --output results/holdout.jsonl` |
 
 ---
