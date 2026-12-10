@@ -38,14 +38,16 @@ Our architecture has two main flows. **PoC 1 owns the ingestion parsing/OCR/VLM 
 
 ---
 
-## 3. Jira Subtasks (`SCRUM-195`) & Baseline Status
+## 3. Jira Subtasks (`SCRUM-195`) & Evidence Review
+
+Repository milestones below reflect the 10 December evidence review, not live Jira status. Team sign-off and Jira updates remain pending. See [the final findings](docs/visual-findings.md) and [case ledger](docs/evidence/integrated-case-scores.csv).
 
 | Key | Assignee | Status | Scope & Recorded Baseline |
 | :--- | :--- | :--- | :--- |
 | `SCRUM-198` | Taing Sothyvan | **Done** | 8 edge-case PDF manifests (`data/cases/*-case.json`) + `prepare_case.py` + `make_tilted_scan.py`. |
-| `SCRUM-199` | Taing Sothyvan | **In Progress** | Docling TableFormer + Tesseract OCR -> `Qwen3` (`4b`/`8b`) baseline (`5/8` pass on `4b` and `8b`; fails MSC raster bar chart, El Paso pie chart, MDF tilted scan). |
-| `SCRUM-200` | HEM Eamsocheat | **In Progress** *(measurements logged Dec 7)* | PyMuPDF crops -> `Qwen2.5-VL` (`7/8` on `3b` at +4.3 GB VRAM / 5.9 s mean; `8/8` on `7b` at +6.5 GB VRAM / 11% CPU spill / 33.8 s mean; `3b` missed Apple `-565` as `+269`). |
-| `SCRUM-201` | HEM Eamsocheat | **To Do** *(draft logged Dec 7)* | Synthesize head-to-head verdict & two-sided routing rule in `visual-findings.md` (note: Dec 7 comments reference `poc/scrum-199-visual-baseline` commit `cb440bf` in the main team repo; bring finalized `visual-findings.md` here when ready). |
+| `SCRUM-199` | Taing Sothyvan | **Evidence reviewed** | Docling TableFormer + Tesseract OCR -> `Qwen3` (`4b`/`8b`) baseline (`5/8` pass on `4b` and `8b`; fails MSC raster bar chart, El Paso pie chart, MDF tilted scan). |
+| `SCRUM-200` | HEM Eamsocheat | **Evidence reviewed** *(measurements logged Dec 7)* | PyMuPDF crops -> `Qwen2.5-VL` (`7/8` on `3b` at +4.3 GB VRAM / 5.9 s mean; strict `7/8` on `7b` (Apple omitted currency) at +6.5 GB VRAM / 11% CPU spill / 33.8 s mean; `3b` missed Apple `-565` as `+269`). |
+| `SCRUM-201` | HEM Eamsocheat | **Report ready for review** | [Final findings](docs/visual-findings.md): four-model comparison 5/8, 5/8, 7/8, 7/8; integrated pilot 3/4 and regression 4/4 at `434023c`. First-attempt strict score 5/8; final strict score 7/8. Independent document review and team sign-off are next. |
 
 **Current two-sided routing rule from `SCRUM-200`/`201`:**
 - Selectable text + ruled tables / vector chart labels → **Text route (`Qwen3`)**

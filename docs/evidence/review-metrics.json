@@ -1,0 +1,102 @@
+{
+  "review_date": "2026-12-10",
+  "reviewed_code_commit": "434023ce7540c97d2c6ac6ed0c3528c1f0171159",
+  "baseline": {
+    "qwen3:4b": {
+      "cases": 8,
+      "strict_passes": 5,
+      "mean_request_seconds": 19.587,
+      "median_request_seconds": 18.275
+    },
+    "qwen3:8b": {
+      "cases": 8,
+      "strict_passes": 5,
+      "mean_request_seconds": 23.401,
+      "median_request_seconds": 16.416
+    },
+    "qwen2.5vl:3b": {
+      "cases": 8,
+      "strict_passes": 7,
+      "mean_request_seconds": 5.946,
+      "median_request_seconds": 6.215
+    },
+    "qwen2.5vl:7b": {
+      "cases": 8,
+      "strict_passes": 7,
+      "mean_request_seconds": 33.83,
+      "median_request_seconds": 24.232
+    }
+  },
+  "integrated": {
+    "cases": 8,
+    "first_attempt_strict_passes": 5,
+    "final_strict_passes": 7,
+    "raw_top3_complete_cases": 7,
+    "selected_evidence_complete_cases": 8,
+    "final_citation_complete_cases": 8,
+    "model_calls": 10
+  },
+  "runs": {
+    "pilot": {
+      "run_id": "20261210T073553Z-pilot-tz5mfr20",
+      "cases": 4,
+      "strict_passes": 3,
+      "response_sha256": "c196ecf4c742135d030efd999853f9385265a6340d9d39313b567e6ff853424a",
+      "index_seconds": 32.540606,
+      "environment": {
+        "platform": "Windows-11-10.0.26300-SP0",
+        "python": "3.12.10",
+        "pymupdf": "2.2",
+        "sqlite": "3.49.1"
+      }
+    },
+    "regression": {
+      "run_id": "20261210T074853Z-regression-txvhvepj",
+      "cases": 4,
+      "strict_passes": 4,
+      "response_sha256": "c31f4b569e4fa464c90ceeea70eb361e4696b08718325d9a30a7c0f52e97bf49",
+      "index_seconds": 26.109879,
+      "environment": {
+        "platform": "Windows-11-10.0.26300-SP0",
+        "python": "3.12.10",
+        "pymupdf": "2.2",
+        "sqlite": "3.49.1"
+      }
+    }
+  },
+  "historical_holdout_reported_scores": {
+    "routed": {
+      "correct": 5,
+      "abstained": 0,
+      "incorrect": 1
+    },
+    "text_only": {
+      "correct": 5,
+      "abstained": 1,
+      "incorrect": 0
+    },
+    "image_only": {
+      "correct": 3,
+      "abstained": 2,
+      "incorrect": 1
+    }
+  },
+  "historical_retest_records": 6,
+  "archives": [
+    {
+      "file_name": "Visual-RAG-Benchmark-Results.zip",
+      "sha256": "c4bd8c08ae6057b55638bc90381d2bf510b2c93948b502a53b30dfc8b0680328",
+      "bytes": 51409
+    },
+    {
+      "file_name": "Visual-RAG-Routing-Holdout-Results-retest.zip",
+      "sha256": "bd9cb04bcb36877a543b9d2ae2c9cd1cd367becea0b1b441fab9e9fbe18fbf75",
+      "bytes": 38259
+    },
+    {
+      "file_name": "Visual-RAG-Hem-Benchmark-Inputs.zip",
+      "sha256": "e002f4bd854718a96b15561ad9b212fb7f81cfa2afe1fee82f7f2d7dfd572fef",
+      "bytes": 4113537
+    }
+  ]
+}

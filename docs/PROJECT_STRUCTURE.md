@@ -180,3 +180,9 @@ git status -s
 Use [RUN_WORKFLOW.md](RUN_WORKFLOW.md) to continue a run. Each run issue records the agreed options, and the [Benchmark run template](../.github/ISSUE_TEMPLATE/benchmark-run.md) supplies the request fields.
 
 The module `src/evaluation/check_evidence.py` reads the submitted run folder and approved Git files. It checks the requested cases, document IDs, recorded hashes, modes, completion, and blocked calls. Run it with `python -m src.evaluation.check_evidence --help` for arguments. It leaves the evidence available for the reviewer to score.
+
+## Reviewed findings and score ledgers
+
+[visual-findings.md](visual-findings.md) records the PoC verdict and separates known-evidence model reading from the integrated pilot and regression runs. [evidence/integrated-case-scores.csv](evidence/integrated-case-scores.csv) contains the eight final case scores and stage coverage. [evidence/baseline-model-scores.csv](evidence/baseline-model-scores.csv) preserves submitted and strict scores for the 32 earlier model records, with archive-relative source paths and raw-record hashes. [evidence/review-metrics.json](evidence/review-metrics.json) records derived counts and source archive checksums.
+
+These are reviewed summaries. Original committed response files and run metadata remain under `evidence/<run-id>/`; retained legacy archives remain separate. Documentation sign-off does not change the reviewed code commit or authorize another benchmark.
