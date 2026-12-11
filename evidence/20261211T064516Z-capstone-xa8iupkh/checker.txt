@@ -1,0 +1,5 @@
+﻿Evidence check command:
+python -m src.evaluation.check_evidence results/20261211T064516Z-capstone-xa8iupkh --commit 3d344a4a4db9c6c8dfed7b0d4720029fa2f10245 --suite capstone --top-k 5 --multiple-pages --answer-mode text
+
+Output:
+Evidence is complete for review. Answer and citation scoring is still pending.

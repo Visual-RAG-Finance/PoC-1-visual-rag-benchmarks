@@ -1,0 +1,14 @@
+﻿Command:
+python run_benchmark.py --commit 3d344a4a4db9c6c8dfed7b0d4720029fa2f10245 --suite capstone --input-dir data/capstone --top-k 5 --multiple-pages --answer-mode text
+
+Python: 3.12.10
+PyMuPDF: 2.2
+SQLite: 3.49.1
+Ollama: 0.40.21
+Model used: qwen3:4b (359d7dd4bcda)
+Available: qwen2.5vl:3b (fb90415cde1e)
+CPU: AMD Ryzen 7 7435HS, 8 cores / 16 logical processors
+RAM: 63.7 GB
+GPU: NVIDIA GeForce RTX 4060 Laptop, 8188 MiB, driver 591.66
+Power scheme: Balanced
+Resource sampling: 2 s interval; see resources.csv and resources-summary.txt
