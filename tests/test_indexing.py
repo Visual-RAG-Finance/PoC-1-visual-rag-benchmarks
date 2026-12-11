@@ -6,8 +6,13 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw
 
-from src.indexing.extractors import trim_whitespace_pil
-from src.indexing.ocr import compact_page_text, extract_heading_text, score_ocr_readability
+from src.indexing.extractors import DoclingPageExtractor, trim_whitespace_pil
+from src.indexing.ocr import (
+    compact_page_text,
+    extract_heading_text,
+    preprocess_scan_for_ocr,
+    score_ocr_readability,
+)
 from src.indexing.pdf_index import build_document_profile, discover_pdfs
 
 
@@ -61,3 +66,26 @@ def test_trim_whitespace_pil_preserves_content_edges() -> None:
     draw.rectangle((40, 50, 360, 240), fill=(10, 40, 120))
     trimmed = trim_whitespace_pil(img, threshold=248, pad_px=10)
     assert trimmed.size == (341, 211)
+
+
+def test_preprocess_scan_for_ocr_enhances_low_contrast_image() -> None:
+    img = Image.new("RGB", (200, 100), color=(180, 180, 180))
+    draw = ImageDraw.Draw(img)
+    draw.rectangle((40, 20, 160, 80), fill=(120, 120, 120))
+    enhanced = preprocess_scan_for_ocr(img)
+    assert enhanced.size == (200, 100)
+    assert enhanced.mode == "RGB"
+    lo, hi = enhanced.convert("L").getextrema()
+    assert (hi - lo) > (180 - 120)
+
+
+def test_docling_extractor_stores_artifacts_path_and_respects_disabled(tmp_path: Path) -> None:
+    artifacts_dir = tmp_path / "docling_models"
+    artifacts_dir.mkdir()
+    extractor = DoclingPageExtractor(
+        cache_dir=tmp_path / "cache",
+        enabled=False,
+        artifacts_path=artifacts_dir,
+    )
+    assert extractor.artifacts_path == artifacts_dir
+    assert extractor.extract_page(tmp_path / "dummy.pdf", "doc", 1) == (None, 0.0)

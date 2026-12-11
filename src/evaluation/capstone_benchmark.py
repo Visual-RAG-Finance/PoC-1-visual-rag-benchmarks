@@ -10,7 +10,13 @@ from pathlib import Path
 from time import perf_counter
 from typing import Any
 
-from src.core.config import PDFS_DIR, QUESTIONS_PATH, RESULTS_DIR, TESSDATA_DIR
+from src.core.config import (
+    DOCLING_MODELS_DIR,
+    PDFS_DIR,
+    QUESTIONS_PATH,
+    RESULTS_DIR,
+    TESSDATA_DIR,
+)
 from src.core.telemetry import HardwareTracker
 from src.evaluation.metrics import (
     compute_avg_latency,
@@ -57,7 +63,11 @@ def run_benchmark(args: argparse.Namespace) -> Path:
     hw.sample()
 
     docling = (
-        DoclingPageExtractor(cache_dir=run_dir / "docling_cache", enabled=True)
+        DoclingPageExtractor(
+            cache_dir=run_dir / "docling_cache",
+            enabled=True,
+            artifacts_path=args.docling_artifacts_path,
+        )
         if (args.use_docling and not args.retrieve_only)
         else None
     )
@@ -200,6 +210,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--use-docling",
         action="store_true",
         help="Opt-in to Docling TableFormer extraction on digital pages (requires cached weights)",
+    )
+    parser.add_argument(
+        "--docling-artifacts-path",
+        type=Path,
+        default=DOCLING_MODELS_DIR if DOCLING_MODELS_DIR.is_dir() else None,
+        help="Local offline Docling artifacts directory (default: models/docling if present)",
     )
     parser.add_argument("--retrieve-only", action="store_true")
     parser.add_argument("--question", help="Run only one question ID from the questions file")

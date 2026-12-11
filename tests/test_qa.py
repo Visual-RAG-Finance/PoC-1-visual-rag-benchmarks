@@ -43,6 +43,41 @@ def test_parse_verified_response_handles_string_and_list_ids() -> None:
     }
 
 
+def test_parse_verified_response_preserves_requested_items_and_rejects_bad_item_id() -> None:
+    evidence = {
+        "E1": {"source": "docA", "page": 1},
+        "E2": {"source": "docA", "page": 2},
+    }
+    reply = json.dumps(
+        {
+            "requested_items": [
+                {"item": "Accounting standard", "value": "IFRS", "evidence_id": "E1"},
+                {"item": "Ticker", "value": "ACME", "evidence_id": "E2"},
+            ],
+            "answer": "Prepared under IFRS.",
+            "evidence_ids": ["E1"],
+        }
+    )
+    res = parse_verified_response(reply, evidence)
+    assert res["status"] == "answered"
+    assert "IFRS" in res["answer"]
+    assert "Ticker: ACME" in res["answer"]
+    assert res["citations"] == [
+        {"source": "docA", "page": 1},
+        {"source": "docA", "page": 2},
+    ]
+    assert len(res["requested_items"]) == 2
+
+    bad_item_reply = json.dumps(
+        {
+            "requested_items": [{"item": "Ticker", "value": "ACME", "evidence_id": "E9"}],
+            "answer": "ACME",
+            "evidence_ids": ["E1"],
+        }
+    )
+    assert parse_verified_response(bad_item_reply, evidence) == {"status": "invalid_citation"}
+
+
 def test_safe_eval_arithmetic_valid_and_blocked() -> None:
     vars_map = {"services_2024": 96169.0, "total_2024": 391035.0, "services_2023": 85200.0}
     share = safe_eval_arithmetic("(services_2024 / total_2024) * 100", vars_map)

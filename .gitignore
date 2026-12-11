@@ -12,6 +12,7 @@ __pycache__/
 /data/holdout/source-pdfs/
 /data/holdout/tessdata/
 /data/cases/storage/
+/models/
 /runs/
 /results/*
 !/results/.gitkeep

@@ -11,10 +11,13 @@ from typing import Any
 
 from src.core.config import sha256
 from src.indexing.ocr import (
+    OCR_ENHANCE_MAX,
+    OCR_ENHANCE_MIN,
     OCR_ROTATE_THRESHOLD,
     compact_page_text,
     extract_heading_text,
     max_image_area_ratio,
+    run_enhanced_ocr_on_page,
     run_ocr_on_page,
     score_ocr_readability,
 )
@@ -105,6 +108,7 @@ def build_index(
     total_pages = 0
     doc_stats: list[dict[str, Any]] = []
     auto_rotated_pages: list[str] = []
+    enhanced_ocr_pages: list[str] = []
 
     with sqlite3.connect(index_path) as database:
         database.execute(
@@ -158,6 +162,16 @@ def build_index(
                                 auto_rotated_pages.append(
                                     f"{doc_id}::p{page_num} ({orig_rot}->{best_rot}, q={best_score})"
                                 )
+                        if OCR_ENHANCE_MIN <= best_score < OCR_ENHANCE_MAX:
+                            page.set_rotation(best_rot)
+                            enh_text = run_enhanced_ocr_on_page(page, tessdata_dir, dpi=240)
+                            enh_score = score_ocr_readability(enh_text)
+                            if enh_score > best_score:
+                                enhanced_ocr_pages.append(
+                                    f"{doc_id}::p{page_num} (q={best_score}->{enh_score})"
+                                )
+                                best_score = enh_score
+                                best_text = enh_text
                         ocr_seconds += perf_counter() - ocr_start
                         text = best_text
                         ocr_quality = best_score
@@ -237,6 +251,7 @@ def build_index(
             "document_count": len(pdf_paths),
             "tessdata_sha256": tessdata_sha,
             "auto_rotated_pages": auto_rotated_pages,
+            "enhanced_ocr_pages": enhanced_ocr_pages,
             "doc_stats": doc_stats,
         }
         database.execute(

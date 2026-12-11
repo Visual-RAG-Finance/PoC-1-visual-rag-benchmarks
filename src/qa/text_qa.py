@@ -31,17 +31,21 @@ def ask_text_model(
         "Inspect ALL supplied evidence pages (E1, E2, E3) carefully from top to bottom before "
         "concluding anything is missing—the exact table or reporting period may appear on E2 or "
         "E3 even if E1 only covers a summary or partial period. "
-        "Return 'NOT_COVERED' in answer and an empty evidence_ids list [] ONLY when the "
-        "requested entity/organization, specific requested fiscal year/period/date "
-        "(for example, asking for a later fiscal year when the supplied pages only cover an "
-        "earlier period), or requested metric is genuinely absent from all supplied pages. "
+        "Return 'NOT_COVERED' in answer, an empty requested_items list [], and an empty "
+        "evidence_ids list [] ONLY when the requested entity/organization, specific requested "
+        "fiscal year/period/date (for example, asking for a later fiscal year when the supplied "
+        "pages only cover an earlier period), or requested metric is genuinely absent from all "
+        "supplied pages. "
         "Do NOT refuse due to minor phrasing differences (such as fiscal-year shorthand vs. "
         "period-ended date wording), minor 1-2 character OCR typos in scanned text, or undated "
         "overview pages when the matching organization and requested facts are clearly present. "
-        "Preserve all requested figures, dates, names, units, currency, scale, and accounting "
-        "signs (note that numbers in parentheses represent negative values). "
-        "Return JSON with fields 'answer' (string) and 'evidence_ids' (array of "
-        "evidence IDs such as ['E1']).\n\n"
+        "First list EVERY distinct fact, figure, date, name, or sub-question asked by the user "
+        "in 'requested_items' (one {item, value, evidence_id} entry per requested sub-item, "
+        "preserving exact units, currency, scale, and accounting signs where parentheses "
+        "represent negative values). Then write a complete 'answer' combining ALL verified "
+        "items without omitting any requested sub-part. "
+        "Return JSON with fields 'requested_items', 'answer' (string), and 'evidence_ids' "
+        "(array of evidence IDs such as ['E1']).\n\n"
         f"Question: {question}"
         + format_evidence_blocks(evidence)
     )
@@ -51,10 +55,22 @@ def ask_text_model(
         response_format={
             "type": "object",
             "properties": {
+                "requested_items": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "item": {"type": "string"},
+                            "value": {"type": "string"},
+                            "evidence_id": {"type": "string"},
+                        },
+                        "required": ["item", "value", "evidence_id"],
+                    },
+                },
                 "answer": {"type": "string"},
                 "evidence_ids": {"type": "array", "items": {"type": "string"}},
             },
-            "required": ["answer", "evidence_ids"],
+            "required": ["requested_items", "answer", "evidence_ids"],
         },
         keep_alive=keep_alive,
         num_ctx=4096,

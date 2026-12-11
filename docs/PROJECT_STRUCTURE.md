@@ -54,6 +54,7 @@ PoC-1-visual-rag-benchmarks/
 │       └── holdout_retest.py            # Legacy page-given retest runner (2 holdout cases)
 ├── data/
 │   ├── cases/                           # 8 single-case edge-case manifests (*-case.json)
+│   ├── ingestion_fidelity_probes.json   # 25 decoupled CPU-only ingestion fidelity probes (Q01-Q20 + U01-U05)
 │   │   └── storage/                     # (gitignored) Local PDFs, PNG crops, docling.md/.json outputs
 │   ├── suites/                          # Full-PDF benchmark manifests
 │   │   ├── pilot.json                   # 4-PDF / 4-question pilot suite
@@ -74,6 +75,7 @@ PoC-1-visual-rag-benchmarks/
 │   └── reports/                         # Advisor-ready reports, story run & next-steps pack
 │       ├── ADVISOR_EXECUTIVE_REPORT.md  # Plain-English advisor verdict, scorecard & Q&A defense
 │       ├── NEXT_IMPROVEMENTS_ROADMAP.md # Prioritized next steps, Jira copy & Eraser sync
+│       ├── POC1_INGESTION_FIDELITY_REPORT.md # Isolated PoC 1 7-gate PASS/CONDITIONAL/FAIL proof (zero LLM)
 │       ├── RUN4_ZERO_BIAS_COMPARISON.md # Zero-bias Run 4 audit, Run 3->4 diff & U01-U07 proof
 │       └── STORY_RUN_JOURNEY.md         # Chronological Run 1 -> Run 4 & 24-Q audit
 ├── results/

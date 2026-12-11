@@ -1,0 +1,503 @@
+[
+  {
+    "probe_id": "P_Q01",
+    "linked_question_id": "Q01",
+    "category": "digital_prose",
+    "doc_id": "2025032701037",
+    "page": 1,
+    "question": "In BeiGene, Ltd.'s 2024 annual results announcement, under which accounting standard were the consolidated results prepared, and what is BeiGene's Hong Kong Stock Exchange stock code?",
+    "expected_page_type": "text",
+    "expected_rotation": 0,
+    "expected_route": "text",
+    "requires_visual_crop": false,
+    "expected_crop_orientation": null,
+    "required_facts": [
+      {"label": "Accounting standard (U.S. GAAP)", "value": "U.S. GAAP", "kind": "text", "negative": false},
+      {"label": "HKEX stock code", "value": "06160", "kind": "text", "negative": false}
+    ],
+    "table_cells": []
+  },
+  {
+    "probe_id": "P_Q02",
+    "linked_question_id": "Q02",
+    "category": "digital_prose",
+    "doc_id": "2024-Annual-Comprehensive-Financial-Report",
+    "page": 18,
+    "question": "Who are the independent external auditors for the City of El Paso Employees Retirement Trust FY2024 financial statements, and what audit opinion did they issue?",
+    "expected_page_type": "text",
+    "expected_rotation": 0,
+    "expected_route": "text",
+    "requires_visual_crop": false,
+    "expected_crop_orientation": null,
+    "required_facts": [
+      {"label": "Auditor firm", "value": "Carr, Riggs & Ingram", "kind": "text", "negative": false},
+      {"label": "Unmodified/present fairly opinion", "value": "present fairly", "kind": "text", "negative": false}
+    ],
+    "table_cells": []
+  },
+  {
+    "probe_id": "P_Q03",
+    "linked_question_id": "Q03",
+    "category": "digital_prose",
+    "doc_id": "MSCI 2024 Annual Report",
+    "page": 66,
+    "question": "According to MSCI Inc.'s FY2024 Segment Results, what drove the 9.9% increase in Index segment operating revenues, and what would the growth rate have been after adjusting for the Foxberry acquisition and foreign currency fluctuations?",
+    "expected_page_type": "text",
+    "expected_rotation": 0,
+    "expected_route": "text",
+    "requires_visual_crop": false,
+    "expected_crop_orientation": null,
+    "required_facts": [
+      {"label": "Reported Index growth", "value": "9.9%", "kind": "number", "negative": false},
+      {"label": "Foxberry acquisition", "value": "Foxberry", "kind": "text", "negative": false},
+      {"label": "Adjusted growth rate", "value": "10.0%", "kind": "number", "negative": false}
+    ],
+    "table_cells": []
+  },
+  {
+    "probe_id": "P_Q04",
+    "linked_question_id": "Q04",
+    "category": "digital_prose",
+    "doc_id": "MSC_General_Investor_Presentation_Fiscal_2024_Q4",
+    "page": 3,
+    "question": "According to MSC Industrial Direct's company overview slide, in what year was MSC founded, on which stock exchange and ticker symbol is it listed, and how many SKUs does it offer?",
+    "expected_page_type": "text",
+    "expected_rotation": 90,
+    "expected_route": "text",
+    "requires_visual_crop": false,
+    "expected_crop_orientation": null,
+    "required_facts": [
+      {"label": "Founded year", "value": "1941", "kind": "number", "negative": false},
+      {"label": "Ticker symbol", "value": "MSM", "kind": "text", "negative": false},
+      {"label": "SKU count", "value": "2.4", "kind": "number", "negative": false}
+    ],
+    "table_cells": []
+  },
+  {
+    "probe_id": "P_Q05",
+    "linked_question_id": "Q05",
+    "category": "complex_table",
+    "doc_id": "FY24_Q4_Consolidated_Financial_Statements",
+    "page": 4,
+    "question": "In Apple Inc.'s FY24 Q4 Reconciliation of Non-GAAP to GAAP Results of Operations, what were Apple's GAAP vs. Non-GAAP adjusted Net Income and Diluted EPS for the Twelve Months Ended September 28, 2024, and what was the Non-GAAP adjustment amount?",
+    "expected_page_type": "text",
+    "expected_rotation": 0,
+    "expected_route": "text",
+    "requires_visual_crop": false,
+    "expected_crop_orientation": null,
+    "required_facts": [
+      {"label": "GAAP Net Income", "value": "93,736", "kind": "number", "negative": false},
+      {"label": "GAAP Diluted EPS", "value": "6.08", "kind": "number", "negative": false},
+      {"label": "Non-GAAP Tax Adjustment", "value": "10,246", "kind": "number", "negative": true},
+      {"label": "Non-GAAP Adjusted Net Income", "value": "103,982", "kind": "number", "negative": false},
+      {"label": "Non-GAAP Diluted EPS", "value": "6.75", "kind": "number", "negative": false}
+    ],
+    "table_cells": [
+      {"row_contains": "Net income", "col_header": "2024", "value": "93,736", "has_note_col_trap": false},
+      {"row_contains": "Diluted", "col_header": "2024", "value": "6.08", "has_note_col_trap": false}
+    ]
+  },
+  {
+    "probe_id": "P_Q06",
+    "linked_question_id": "Q06",
+    "category": "complex_table",
+    "doc_id": "2025032701037",
+    "page": 4,
+    "question": "From BeiGene, Ltd.'s Consolidated Statements of Operations for the Year Ended December 31, 2024 (in US$'000), what were Product revenue (net), Collaboration revenue, Total revenues, and Research and development expenses?",
+    "expected_page_type": "text",
+    "expected_rotation": 0,
+    "expected_route": "text",
+    "requires_visual_crop": false,
+    "expected_crop_orientation": null,
+    "required_facts": [
+      {"label": "Product revenue net 2024", "value": "3,779,546", "kind": "number", "negative": false},
+      {"label": "Collaboration revenue 2024", "value": "30,695", "kind": "number", "negative": false},
+      {"label": "Total revenues 2024", "value": "3,810,241", "kind": "number", "negative": false},
+      {"label": "R&D expenses 2024", "value": "1,953,295", "kind": "number", "negative": false}
+    ],
+    "table_cells": [
+      {"row_contains": "Product revenue", "col_header": "2024", "value": "3,779,546", "has_note_col_trap": true},
+      {"row_contains": "Collaboration revenue", "col_header": "2024", "value": "30,695", "has_note_col_trap": true},
+      {"row_contains": "Total revenues", "col_header": "2024", "value": "3,810,241", "has_note_col_trap": false},
+      {"row_contains": "Research and development", "col_header": "2024", "value": "1,953,295", "has_note_col_trap": false}
+    ]
+  },
+  {
+    "probe_id": "P_Q07",
+    "linked_question_id": "Q07",
+    "category": "complex_table",
+    "doc_id": "2024-Annual-Comprehensive-Financial-Report",
+    "page": 133,
+    "question": "In the City of El Paso Employees Retirement Trust multi-year Statements of Changes in Net Position Available for Benefits (2017-2024), which fiscal year had the highest Net Position Available for Benefits at End of Year, and what was that exact dollar amount?",
+    "expected_page_type": "text",
+    "expected_rotation": 0,
+    "expected_route": "text",
+    "requires_visual_crop": false,
+    "expected_crop_orientation": null,
+    "required_facts": [
+      {"label": "2021 Ending Net Position", "value": "1,038,684,146", "kind": "number", "negative": false},
+      {"label": "2024 Ending Net Position", "value": "990,935,503", "kind": "number", "negative": false},
+      {"label": "2020 Ending Net Position", "value": "877,989,396", "kind": "number", "negative": false}
+    ],
+    "table_cells": [
+      {"row_contains": "Net Position Available for Benefits", "col_header": "2021", "value": "1,038,684,146", "has_note_col_trap": false},
+      {"row_contains": "Net Position Available for Benefits", "col_header": "2024", "value": "990,935,503", "has_note_col_trap": false}
+    ]
+  },
+  {
+    "probe_id": "P_Q08",
+    "linked_question_id": "Q08",
+    "category": "complex_table",
+    "doc_id": "MSC_General_Investor_Presentation_Fiscal_2024_Q4",
+    "page": 28,
+    "question": "From MSC Industrial Direct's GAAP and Non-GAAP cash flow reconciliation table (slide 28), what were Net cash provided by operating activities, Expenditures for property, plant and equipment, Free cash flow, and Free cash flow conversion for Fiscal Year Ended August 31, 2024?",
+    "expected_page_type": "image",
+    "expected_rotation": 90,
+    "expected_route": "visual",
+    "requires_visual_crop": true,
+    "expected_crop_orientation": "landscape",
+    "required_facts": [
+      {"label": "Operating cash flow FY24", "value": "410,696", "kind": "number", "negative": false},
+      {"label": "Capex FY24 (negative)", "value": "99,406", "kind": "number", "negative": true},
+      {"label": "Free cash flow FY24", "value": "311,290", "kind": "number", "negative": false},
+      {"label": "FCF conversion FY24", "value": "122%", "kind": "number", "negative": false}
+    ],
+    "table_cells": []
+  },
+  {
+    "probe_id": "P_Q09",
+    "linked_question_id": "Q09",
+    "category": "visual_chart",
+    "doc_id": "MSC_General_Investor_Presentation_Fiscal_2024_Q4",
+    "page": 14,
+    "question": "In MSC Industrial Supply's Clear Capital Allocation Priorities donut chart (~$1.7B capital deployed, FY 2021-FY 2024), match each color-coded slice to its percentage: Ordinary Dividend, Share Repurchases, Capex, Special Dividend, and M&A.",
+    "expected_page_type": "text",
+    "expected_rotation": 90,
+    "expected_route": "visual",
+    "requires_visual_crop": true,
+    "expected_crop_orientation": "landscape",
+    "required_facts": [
+      {"label": "Slide title", "value": "Clear Capital Allocation", "kind": "text", "negative": false}
+    ],
+    "table_cells": []
+  },
+  {
+    "probe_id": "P_Q10",
+    "linked_question_id": "Q10",
+    "category": "visual_chart",
+    "doc_id": "MSC_General_Investor_Presentation_Fiscal_2024_Q4",
+    "page": 13,
+    "question": "Based on the Operating Cash Flow vs. CapEx line chart on MSC's Track Record of Growth and Resilience slide, in which year did Operating Cash Flow peak near $700 million, and approximately what level did it return to in 2024?",
+    "expected_page_type": "text",
+    "expected_rotation": 90,
+    "expected_route": "visual",
+    "requires_visual_crop": true,
+    "expected_crop_orientation": "landscape",
+    "required_facts": [
+      {"label": "Slide heading", "value": "Growth and Resilience", "kind": "text", "negative": false}
+    ],
+    "table_cells": []
+  },
+  {
+    "probe_id": "P_Q11",
+    "linked_question_id": "Q11",
+    "category": "visual_chart",
+    "doc_id": "MSC_General_Investor_Presentation_Fiscal_2024_Q4",
+    "page": 5,
+    "question": "According to MSC's Highly Fragmented Industrial Distribution Market visual pyramid chart, what share of Customer Count and Revenue Potential do Large (>250 employees) and Very Small (1-9 employees) companies each represent?",
+    "expected_page_type": "text",
+    "expected_rotation": 90,
+    "expected_route": "visual",
+    "requires_visual_crop": true,
+    "expected_crop_orientation": "landscape",
+    "required_facts": [
+      {"label": "Slide heading", "value": "Fragmented", "kind": "text", "negative": false}
+    ],
+    "table_cells": []
+  },
+  {
+    "probe_id": "P_Q12",
+    "linked_question_id": "Q12",
+    "category": "visual_chart",
+    "doc_id": "MSC_General_Investor_Presentation_Fiscal_2024_Q4",
+    "page": 20,
+    "question": "On MSC's Q1 FY2025 Outlook slide (ADS YoY Trends bar chart), what were the quarterly ADS YoY percentages for 1Q'24, 2Q'24, 3Q'24, and 4Q'24, and which single month in FY2024 shows the steepest negative bar?",
+    "expected_page_type": "text",
+    "expected_rotation": 90,
+    "expected_route": "visual",
+    "requires_visual_crop": true,
+    "expected_crop_orientation": "landscape",
+    "required_facts": [
+      {"label": "1Q'24 negative %", "value": "0", "kind": "number", "negative": true},
+      {"label": "2Q'24 negative %", "value": "3", "kind": "number", "negative": true},
+      {"label": "3Q'24 negative %", "value": "7", "kind": "number", "negative": true},
+      {"label": "4Q'24 negative %", "value": "8", "kind": "number", "negative": true}
+    ],
+    "table_cells": []
+  },
+  {
+    "probe_id": "P_Q13",
+    "linked_question_id": "Q13",
+    "category": "visual_chart",
+    "doc_id": "MSCI 2024 Annual Report",
+    "page": 52,
+    "question": "On MSCI Inc.'s Five-Year Stock Performance Graph (assuming $100 invested on December 31, 2019), rank MSCI Inc., S&P 500, and MSCI USA Financials Index from highest to lowest ending value on December 31, 2024, and state each exact ending value.",
+    "expected_page_type": "text",
+    "expected_rotation": 0,
+    "expected_route": "visual",
+    "requires_visual_crop": true,
+    "expected_crop_orientation": "portrait",
+    "required_facts": [
+      {"label": "MSCI ending value", "value": "244", "kind": "number", "negative": false},
+      {"label": "S&P 500 ending value", "value": "197", "kind": "number", "negative": false},
+      {"label": "Financials Index ending value", "value": "176", "kind": "number", "negative": false}
+    ],
+    "table_cells": []
+  },
+  {
+    "probe_id": "P_Q14",
+    "linked_question_id": "Q14",
+    "category": "scanned_page",
+    "doc_id": "Annual-Audit-Report-2023-2024",
+    "page": 4,
+    "question": "From the scanned Statement of Financial Position of Management and Development Foundation (MDF) as at 30 June 2024, what were Total Assets, Cash and Bank Balance, and Restricted Funds (in Rupees)?",
+    "expected_page_type": "image",
+    "expected_rotation": 0,
+    "expected_route": "text",
+    "requires_visual_crop": false,
+    "expected_crop_orientation": null,
+    "required_facts": [
+      {"label": "Total Assets", "value": "133,130,134", "kind": "number", "negative": false},
+      {"label": "Cash and Bank Balance", "value": "36,996,605", "kind": "number", "negative": false},
+      {"label": "Restricted Funds", "value": "72,714,296", "kind": "number", "negative": false}
+    ],
+    "table_cells": []
+  },
+  {
+    "probe_id": "P_Q15",
+    "linked_question_id": "Q15",
+    "category": "scanned_page",
+    "doc_id": "Annual-Audit-Report-2023-2024",
+    "page": 3,
+    "question": "Who was the engagement partner for UHY Hassan Naeem & Co.'s independent auditor's report on Management and Development Foundation (MDF), and on what date was the report signed in Karachi?",
+    "expected_page_type": "image",
+    "expected_rotation": 0,
+    "expected_route": "text",
+    "requires_visual_crop": false,
+    "expected_crop_orientation": null,
+    "required_facts": [
+      {"label": "Engagement partner", "value": "Arslan Ahmed", "kind": "text", "negative": false},
+      {"label": "Signing date", "value": "December 11, 2024", "kind": "text", "negative": false},
+      {"label": "Signing city", "value": "Karachi", "kind": "text", "negative": false}
+    ],
+    "table_cells": []
+  },
+  {
+    "probe_id": "P_Q16",
+    "linked_question_id": "Q16",
+    "category": "scanned_page",
+    "doc_id": "P1648071cc8a050af18c651fbf05a712e93",
+    "page": 9,
+    "question": "From the Rwanda Public Finance Management Reform Project scanned audited financial statements for the year ended 30 June 2024, what were Total revenues (A), Total expenses (B), Surplus for the period (D), and Total assets as at 30 June 2024 (in Frw)?",
+    "expected_page_type": "image",
+    "expected_rotation": 0,
+    "expected_route": "text",
+    "requires_visual_crop": false,
+    "expected_crop_orientation": null,
+    "required_facts": [
+      {"label": "Total revenues (A)", "value": "9,375,662,038", "kind": "number", "negative": false},
+      {"label": "Total expenses (B)", "value": "7,714,934,542", "kind": "number", "negative": false},
+      {"label": "Surplus for the period (D)", "value": "2,108,164,440", "kind": "number", "negative": false}
+    ],
+    "table_cells": []
+  },
+  {
+    "probe_id": "P_Q17",
+    "linked_question_id": "Q17",
+    "category": "scanned_page",
+    "doc_id": "P1648071cc8a050af18c651fbf05a712e93",
+    "page": 48,
+    "question": "In Appendix 2 (Delays in bids evaluation process) of the Rwanda PFM Reform Project Compliance Audit Report, how many days were taken versus how many days should have been used for each delayed tender, what was the evaluation delay in days, and what was the combined contract amount in Frw?",
+    "expected_page_type": "image",
+    "expected_rotation": 90,
+    "expected_route": "text",
+    "requires_visual_crop": true,
+    "expected_crop_orientation": "landscape",
+    "required_facts": [
+      {"label": "Days taken", "value": "174", "kind": "number", "negative": false},
+      {"label": "Days should be used", "value": "114", "kind": "number", "negative": false},
+      {"label": "Evaluation delay days", "value": "60", "kind": "number", "negative": false},
+      {"label": "Combined contract amount", "value": "929,544,622", "kind": "number", "negative": false}
+    ],
+    "table_cells": []
+  },
+  {
+    "probe_id": "P_Q18",
+    "linked_question_id": "Q18",
+    "category": "calculation",
+    "doc_id": "FY24_Q4_Consolidated_Financial_Statements",
+    "page": 1,
+    "question": "Using Apple Inc.'s Twelve Months Ended September 28, 2024 Statement of Operations, calculate Services net sales as a percentage of Total net sales, and the year-over-year dollar and percentage growth in Services net sales from FY2023 to FY2024.",
+    "expected_page_type": "text",
+    "expected_rotation": 0,
+    "expected_route": "text",
+    "requires_visual_crop": false,
+    "expected_crop_orientation": null,
+    "required_facts": [
+      {"label": "Services net sales FY24", "value": "96,169", "kind": "number", "negative": false},
+      {"label": "Services net sales FY23", "value": "85,200", "kind": "number", "negative": false},
+      {"label": "Total net sales FY24", "value": "391,035", "kind": "number", "negative": false}
+    ],
+    "table_cells": [
+      {"row_contains": "Services", "col_header": "2024", "value": "96,169", "has_note_col_trap": false},
+      {"row_contains": "Total net sales", "col_header": "2024", "value": "391,035", "has_note_col_trap": false}
+    ]
+  },
+  {
+    "probe_id": "P_Q19",
+    "linked_question_id": "Q19",
+    "category": "calculation",
+    "doc_id": "MSCI 2024 Annual Report",
+    "page": 81,
+    "question": "Using MSCI Inc.'s FY2024 and FY2023 financial results (in thousands), calculate MSCI's FY2024 operating margin (%) and the dollar and percentage increase in Operating revenues from FY2023 to FY2024.",
+    "expected_page_type": "text",
+    "expected_rotation": 0,
+    "expected_route": "text",
+    "requires_visual_crop": false,
+    "expected_crop_orientation": null,
+    "required_facts": [
+      {"label": "Operating revenues FY24", "value": "2,856,128", "kind": "number", "negative": false},
+      {"label": "Operating revenues FY23", "value": "2,528,920", "kind": "number", "negative": false},
+      {"label": "Operating income FY24", "value": "1,528,518", "kind": "number", "negative": false}
+    ],
+    "table_cells": [
+      {"row_contains": "Operating revenues", "col_header": "2024", "value": "2,856,128", "has_note_col_trap": false},
+      {"row_contains": "Operating income", "col_header": "2024", "value": "1,528,518", "has_note_col_trap": false}
+    ]
+  },
+  {
+    "probe_id": "P_Q20",
+    "linked_question_id": "Q20",
+    "category": "calculation",
+    "doc_id": "Annual-Audit-Report-2023-2024",
+    "page": 5,
+    "question": "From Management and Development Foundation (MDF)'s scanned Statement of Financial Activities, calculate the year-over-year increase (in Rupees and %) in total Funds Utilized from 30 June 2023 to 30 June 2024, and the share of FY2024 expenses spent on Projects versus Operating Costs.",
+    "expected_page_type": "image",
+    "expected_rotation": 0,
+    "expected_route": "text",
+    "requires_visual_crop": false,
+    "expected_crop_orientation": null,
+    "required_facts": [
+      {"label": "Funds Utilized FY24", "value": "268,388,264", "kind": "number", "negative": false},
+      {"label": "Funds Utilized FY23", "value": "148,797,092", "kind": "number", "negative": false},
+      {"label": "Projects FY24", "value": "263,364,834", "kind": "number", "negative": false},
+      {"label": "Operating Costs FY24", "value": "5,023,430", "kind": "number", "negative": false}
+    ],
+    "table_cells": []
+  },
+  {
+    "probe_id": "P_U01",
+    "linked_question_id": "U01",
+    "category": "digital_prose",
+    "doc_id": "MSCI 2024 Annual Report",
+    "page": 64,
+    "question": "According to MSCI Inc.'s 2024 Annual Report, what primarily drove the decrease in weighted average shares and common shares outstanding, and what were Common shares outstanding as of December 31, 2024 (in thousands)?",
+    "expected_page_type": "text",
+    "expected_rotation": 0,
+    "expected_route": "text",
+    "requires_visual_crop": false,
+    "expected_crop_orientation": null,
+    "required_facts": [
+      {"label": "Share repurchases driver", "value": "share repurchases", "kind": "text", "negative": false},
+      {"label": "Common shares outstanding 2024", "value": "77,745", "kind": "number", "negative": false}
+    ],
+    "table_cells": [
+      {"row_contains": "Common shares outstanding", "col_header": "2024", "value": "77,745", "has_note_col_trap": false}
+    ]
+  },
+  {
+    "probe_id": "P_U02",
+    "linked_question_id": "U02",
+    "category": "complex_table",
+    "doc_id": "2025032701037",
+    "page": 5,
+    "question": "From BeiGene, Ltd.'s Consolidated Statements of Comprehensive Loss for the Year Ended December 31, 2024 (in US$'000), what were Net loss, Foreign currency translation adjustments, and Comprehensive loss?",
+    "expected_page_type": "text",
+    "expected_rotation": 0,
+    "expected_route": "text",
+    "requires_visual_crop": false,
+    "expected_crop_orientation": null,
+    "required_facts": [
+      {"label": "Net loss 2024", "value": "644,786", "kind": "number", "negative": true},
+      {"label": "FX translation adjustments 2024", "value": "47,565", "kind": "number", "negative": true},
+      {"label": "Comprehensive loss 2024", "value": "694,328", "kind": "number", "negative": true}
+    ],
+    "table_cells": [
+      {"row_contains": "Net loss", "col_header": "2024", "value": "(644,786)", "has_note_col_trap": false},
+      {"row_contains": "Foreign currency translation", "col_header": "2024", "value": "(47,565)", "has_note_col_trap": true},
+      {"row_contains": "Comprehensive loss", "col_header": "2024", "value": "(694,328)", "has_note_col_trap": false}
+    ]
+  },
+  {
+    "probe_id": "P_U03",
+    "linked_question_id": "U03",
+    "category": "complex_table",
+    "doc_id": "FY24_Q4_Consolidated_Financial_Statements",
+    "page": 2,
+    "question": "From Apple Inc.'s Condensed Consolidated Balance Sheets as of September 28, 2024 (in millions), what were Cash and cash equivalents, Total current assets, and Total assets?",
+    "expected_page_type": "text",
+    "expected_rotation": 0,
+    "expected_route": "text",
+    "requires_visual_crop": false,
+    "expected_crop_orientation": null,
+    "required_facts": [
+      {"label": "Cash and cash equivalents", "value": "29,943", "kind": "number", "negative": false},
+      {"label": "Total current assets", "value": "152,987", "kind": "number", "negative": false},
+      {"label": "Total assets", "value": "364,980", "kind": "number", "negative": false}
+    ],
+    "table_cells": [
+      {"row_contains": "Cash and cash equivalents", "col_header": "2024", "value": "29,943", "has_note_col_trap": false},
+      {"row_contains": "Total current assets", "col_header": "2024", "value": "152,987", "has_note_col_trap": false},
+      {"row_contains": "Total assets", "col_header": "2024", "value": "364,980", "has_note_col_trap": false}
+    ]
+  },
+  {
+    "probe_id": "P_U04",
+    "linked_question_id": "U04",
+    "category": "scanned_page",
+    "doc_id": "Annual-Audit-Report-2023-2024",
+    "page": 6,
+    "question": "From Management and Development Foundation (MDF)'s scanned Statement of Changes in Funds as at 30 June 2024, what were the Opening Funds, Receipt Funds from Donor, Total Available Funds, and Closing Fund (in Rupees) for AAP-WASH-Hyderabad?",
+    "expected_page_type": "image",
+    "expected_rotation": 0,
+    "expected_route": "text",
+    "requires_visual_crop": false,
+    "expected_crop_orientation": null,
+    "required_facts": [
+      {"label": "Opening Funds", "value": "6,571,641", "kind": "number", "negative": false},
+      {"label": "Receipt Funds from Donor", "value": "4,772,000", "kind": "number", "negative": false},
+      {"label": "Total Available Funds", "value": "11,343,641", "kind": "number", "negative": false},
+      {"label": "Closing Fund", "value": "6,775,772", "kind": "number", "negative": false}
+    ],
+    "table_cells": []
+  },
+  {
+    "probe_id": "P_U05",
+    "linked_question_id": "U05",
+    "category": "calculation",
+    "doc_id": "FY24_Q4_Consolidated_Financial_Statements",
+    "page": 2,
+    "question": "Using Apple Inc.'s Condensed Consolidated Balance Sheets (in millions), calculate Total current assets as a percentage of Total assets as of September 28, 2024, and the dollar and percentage increase in Total assets from September 30, 2023 to September 28, 2024.",
+    "expected_page_type": "text",
+    "expected_rotation": 0,
+    "expected_route": "text",
+    "requires_visual_crop": false,
+    "expected_crop_orientation": null,
+    "required_facts": [
+      {"label": "Total current assets 2024", "value": "152,987", "kind": "number", "negative": false},
+      {"label": "Total assets 2024", "value": "364,980", "kind": "number", "negative": false},
+      {"label": "Total assets 2023", "value": "352,583", "kind": "number", "negative": false}
+    ],
+    "table_cells": []
+  }
+]

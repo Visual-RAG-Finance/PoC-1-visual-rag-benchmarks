@@ -18,9 +18,15 @@ CROP_PADDING_PT = 12.0
 class DoclingPageExtractor:
     """Lazy-initialized Docling TableFormer extractor with per-page Markdown cache."""
 
-    def __init__(self, cache_dir: Path, enabled: bool = True) -> None:
+    def __init__(
+        self,
+        cache_dir: Path,
+        enabled: bool = True,
+        artifacts_path: Path | None = None,
+    ) -> None:
         self.cache_dir = cache_dir
         self.enabled = enabled and importlib.util.find_spec("docling") is not None
+        self.artifacts_path = artifacts_path
         self._converter: Any = None
         self._init_error: str | None = None
 
@@ -36,6 +42,8 @@ class DoclingPageExtractor:
             options = PdfPipelineOptions(do_ocr=False, do_table_structure=True)
             options.accelerator_options = AcceleratorOptions(device=AcceleratorDevice.CPU)
             options.table_structure_options.mode = TableFormerMode.ACCURATE
+            if self.artifacts_path is not None and self.artifacts_path.is_dir():
+                options.artifacts_path = self.artifacts_path.resolve()
             self._converter = DocumentConverter(
                 format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=options)}
             )

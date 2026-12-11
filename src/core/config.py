@@ -8,10 +8,12 @@ DATA_DIR = ROOT / "data"
 PDFS_DIR = DATA_DIR / "pdfs"
 TESSDATA_DIR = DATA_DIR / "tessdata"
 QUESTIONS_PATH = DATA_DIR / "questions.json"
+INGESTION_PROBES_PATH = DATA_DIR / "ingestion_fidelity_probes.json"
 CASES_DIR = DATA_DIR / "cases"
 SUITES_DIR = DATA_DIR / "suites"
 HOLDOUT_DIR = DATA_DIR / "holdout"
 RESULTS_DIR = ROOT / "results"
+DOCLING_MODELS_DIR = ROOT / "models" / "docling"
 PAGE_RETRIEVAL_RUNNER = ROOT / "src" / "retrieval" / "page_retrieval.py"
 
 SUITES = {"pilot": "pilot.json", "regression": "regression.json"}

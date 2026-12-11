@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import io
 import re
 from pathlib import Path
 from typing import Any
 
+from PIL import Image, ImageFilter, ImageOps
+
 OCR_ROTATE_THRESHOLD = 0.28
+OCR_ENHANCE_MIN = 0.20
+OCR_ENHANCE_MAX = 0.38
 
 COMMON_FIN_ENGLISH_WORDS = {
     "the",
@@ -135,5 +140,27 @@ def run_ocr_on_page(page: Any, tessdata_dir: Path, dpi: int = 180) -> str:
 
     pix = page.get_pixmap(dpi=dpi, alpha=False)
     ocr_pdf_bytes = pix.pdfocr_tobytes(language="eng", tessdata=str(tessdata_dir))
+    with pymupdf.open("pdf", ocr_pdf_bytes) as ocr_doc:
+        return str(ocr_doc[0].get_text("text", sort=True))
+
+
+def preprocess_scan_for_ocr(pil_img: Image.Image) -> Image.Image:
+    """Enhance faint scans on CPU via grayscale, autocontrast, sharpen, and RGB output for MuPDF OCR."""
+    gray = ImageOps.grayscale(pil_img)
+    contrasted = ImageOps.autocontrast(gray, cutoff=2)
+    return contrasted.filter(ImageFilter.SHARPEN).convert("RGB")
+
+
+def run_enhanced_ocr_on_page(page: Any, tessdata_dir: Path, dpi: int = 240) -> str:
+    """Render page upright at high DPI, apply contrast/sharpen preprocessing, and run Tesseract OCR."""
+    import pymupdf
+
+    pix = page.get_pixmap(dpi=dpi, alpha=False)
+    with Image.open(io.BytesIO(pix.tobytes("png"))) as raw_img:
+        enhanced = preprocess_scan_for_ocr(raw_img)
+        buf = io.BytesIO()
+        enhanced.save(buf, format="PNG")
+    enhanced_pix = pymupdf.Pixmap(buf.getvalue())
+    ocr_pdf_bytes = enhanced_pix.pdfocr_tobytes(language="eng", tessdata=str(tessdata_dir))
     with pymupdf.open("pdf", ocr_pdf_bytes) as ocr_doc:
         return str(ocr_doc[0].get_text("text", sort=True))
