@@ -1,0 +1,9 @@
+﻿Run: 20261211T064516Z-capstone-xa8iupkh (text comparator)
+Samples: 706 at 2 s interval
+Window: 2026-12-11T06:45:09Z to 2026-12-11T07:10:38Z
+Max GPU-wide used memory: 5093 MiB of 8188 MiB
+Max system RAM used: 16.44 GB of 63.7 GB
+Max python working set: 524.3 MB
+Max ollama working set: 364.7 MB
+Definitions: GPU memory from nvidia-smi (GPU-wide, includes other activity); system RAM used = total - free physical; process values sum matching process names.
+Caveat: sampled maximum is not an instantaneous peak; no warm-model claim.
