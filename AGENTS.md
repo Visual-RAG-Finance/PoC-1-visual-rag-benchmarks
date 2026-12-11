@@ -85,6 +85,14 @@ Repository milestones below reflect the 10 December evidence review, not live Ji
 
 ## 6. Team Sync & Pre-PR Workflow
 
+### Separate shared-corpus comparison
+
+The `capstone` suite (`data/suites/capstone.json`) prepares the shared seven-PDF / 450-page / Q01-Q24 experiment. Follow [docs/CAPSTONE_RUN.md](docs/CAPSTONE_RUN.md). No shared-corpus score is established by the earlier eight-case results. Runtime inputs contain only document identities and question text; `data/questions.json` is an exposed reference key used only for offline review.
+
+Run `--top-k 5 --multiple-pages` and explicitly record `--answer-mode text` or `image` for separate comparators. Both use the same first three ranked pages. Image mode renders full pages at 160 DPI and is not a crop experiment; the integrated text path remains PyMuPDF/Tesseract, not native Docling. `auto` retains the existing router and belongs to a separately labelled run. Shared-corpus runs and SCRUM-201 closeout are separate scopes. No Jira status change is implied by preparing this suite.
+
+Keep `data/capstone/` and scoring outputs under `results/` ignored. The offline `src.evaluation.capstone_score` command computes retrieval metrics and creates blank human QA judgments; it never grants correctness from runner status. Validate evidence with matching retrieval depth and answer mode. Model errors stop execution with partial evidence preserved.
+
 For each run, use [docs/RUN_WORKFLOW.md](docs/RUN_WORKFLOW.md). New run requests use the [Benchmark run issue template](.github/ISSUE_TEMPLATE/benchmark-run.md). Before submitting evidence, run `python -m src.evaluation.check_evidence` with the issue's exact commit, suite, case selection, and modes. A successful evidence check means the files are ready for review. The reviewer still scores the raw answers and citations.
 
 1. **Before coding:** Pull latest `main`, check Jira (`SCRUM-198`–`SCRUM-201`), and follow [docs/PROJECT_STRUCTURE.md](docs/PROJECT_STRUCTURE.md) for where new code/manifests belong.

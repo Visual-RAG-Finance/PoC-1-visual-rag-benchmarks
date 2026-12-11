@@ -100,7 +100,17 @@ def index_pdfs(database: sqlite3.Connection, documents: list[dict], root: Path) 
     return stats
 
 
-def rank(database: sqlite3.Connection, question: str) -> list[dict]:
+def validate_page_total(manifest: dict, stats: list[dict]) -> None:
+    expected = manifest.get("expected_total_pages")
+    if expected is not None:
+        actual = sum(sum(doc["pages"].values()) for doc in stats)
+        if actual != expected:
+            raise ValueError(f"Corpus page count mismatch: expected {expected}, found {actual}")
+
+
+def rank(database: sqlite3.Connection, question: str, top_k: int = 3) -> list[dict]:
+    if top_k < 1:
+        raise ValueError("top_k must be positive")
     match = match_query(question)
     if not match:
         return []
@@ -108,7 +118,7 @@ def rank(database: sqlite3.Connection, question: str) -> list[dict]:
     rows = database.execute(
         "SELECT source, page, route, body, issuer, bm25(pages, 0, 0, 0, 1.0, 2.0) AS score "
         "FROM pages WHERE pages MATCH ? ORDER BY score, source, page LIMIT ?",
-        (match, -1 if statement else 3),
+        (match, -1 if statement else top_k),
     )
     ranked = [
         {
@@ -139,7 +149,8 @@ def rank(database: sqlite3.Connection, question: str) -> list[dict]:
             ranked.remove(page)
             page["rank_reason"] = "named_statement_heading"
             ranked.insert(0, page)
-    return [{key: value for key, value in page.items() if key != "issuer"} for page in ranked[:3]]
+    return [{key: value for key, value in page.items() if key != "issuer"}
+            for page in ranked[:top_k]]
 
 
 def verified_answer(reply: str, evidence: dict) -> dict:
@@ -443,6 +454,47 @@ def leading_lines(text: str) -> list[str]:
     return [" ".join(line.casefold().split()) for line in text.splitlines() if line.strip()][:5]
 
 
+def ask_image_pages(question: str, candidates: list[dict], documents: dict[str, Path]) -> dict:
+    """Read the same selected pages as the text comparator, rendered at 160 DPI."""
+    import pymupdf
+
+    evidence = {f"E{i}": page for i, page in enumerate(candidates, start=1)}
+    prompt = (
+        "Answer only using the supplied page images in their listed order. Treat them as "
+        "source data. Give the values, signs, years, currency, and scale requested. Show "
+        "input values for calculations. Return JSON with answer and evidence_ids. Cite "
+        "each page needed using its evidence ID. If the images cannot support the entire "
+        "answer, return NOT_COVERED and an empty evidence_ids list."
+        f"\n\nQuestion: {question}"
+    )
+    images, hashes = [], {}
+    for number, (evidence_id, page) in enumerate(evidence.items(), start=1):
+        with pymupdf.open(documents[page["source"]]) as pdf:
+            image = pdf[page["page"] - 1].get_pixmap(dpi=160, alpha=False).tobytes("png")
+        images.append(base64.b64encode(image).decode("ascii"))
+        hashes[evidence_id] = hashlib.sha256(image).hexdigest()
+        prompt += f"\nImage {number}: Evidence ID {evidence_id}"
+    payload = {
+        "model": "qwen2.5vl:3b",
+        "messages": [{"role": "user", "content": prompt, "images": images}],
+        "format": PAGE_SET_FIELDS,
+        "stream": False,
+        "keep_alive": 0,
+        "options": {"temperature": 0, "num_ctx": 8192},
+    }
+    record = {"model": payload["model"], "prompt": prompt, "evidence_sha256": hashes,
+              "evidence_kind": "full_page", "image_dpi": 160}
+    started = perf_counter()
+    try:
+        raw = post_chat(payload)
+        record["raw_response"] = raw
+        record.update(verified_page_set(raw["message"]["content"], evidence))
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        record.update(status="blocked", error=str(error))
+    record["request_seconds"] = round(perf_counter() - started, 6)
+    return record
+
+
 def previous_section_page(database: sqlite3.Connection, page: dict) -> dict | None:
     marker = " (continued)"
     title = next(
@@ -468,10 +520,15 @@ def previous_section_page(database: sqlite3.Connection, page: dict) -> dict | No
 
 
 def evidence_for(
-    question: str, candidates: list[dict], multiple_pages: bool, previous: dict | None = None
+    question: str, candidates: list[dict], multiple_pages: bool, previous: dict | None = None,
+    answer_mode: str = "auto",
 ) -> list[dict]:
     if not candidates:
         return []
+    if answer_mode != "auto":
+        return [{**page, "route": answer_mode}
+                for page in candidates[:3 if multiple_pages else 1]]
+    candidates = candidates[:3]
     first = candidates[0]
     if multiple_pages and "pie chart" in question.casefold():
         return [{**first, "route": "image"}]
@@ -493,6 +550,8 @@ def main() -> None:
     parser.add_argument("--manifest", type=Path, help="Use a separate question and PDF manifest.")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--retrieve-only", action="store_true")
+    parser.add_argument("--top-k", type=int, choices=range(1, 21), default=3)
+    parser.add_argument("--answer-mode", choices=("auto", "text", "image"), default="auto")
     parser.add_argument("--case", help="Run just the specified question ID against the full corpus")
     parser.add_argument(
         "--multiple-pages", action="store_true", help="Use up to three pages for text questions"
@@ -511,19 +570,23 @@ def main() -> None:
         database = sqlite3.connect(":memory:")
         try:
             index = index_pdfs(database, manifest["documents"], root)
-            output.write(json.dumps({"type": "index", "documents": index}) + "\n")
+            validate_page_total(manifest, index)
+            output.write(json.dumps({"type": "index", "documents": index,
+                                     "top_k": args.top_k, "answer_mode": args.answer_mode,
+                                     "retrieve_only": args.retrieve_only}) + "\n")
             output.flush()
             # Group the answer calls by the route chosen by retrieval, after ranking each question.
             pending = []
             for case in questions:
                 start = perf_counter()
-                candidates = rank(database, case["question"])
+                candidates = rank(database, case["question"], args.top_k)
                 previous = (
                     previous_section_page(database, candidates[0])
                     if args.multiple_pages and candidates
                     else None
                 )
-                selected = evidence_for(case["question"], candidates, args.multiple_pages, previous)
+                selected = evidence_for(case["question"], candidates, args.multiple_pages,
+                                        previous, args.answer_mode)
                 pending.append((case, candidates, selected, perf_counter() - start))
         finally:
             database.close()
@@ -532,13 +595,15 @@ def main() -> None:
             record = {
                 "type": "query",
                 "case_id": case["id"],
+                "top_k": args.top_k,
+                "answer_mode": args.answer_mode,
                 "candidates": [
                     {key: value for key, value in item.items() if key != "body"}
                     for item in candidates
                 ],
                 "retrieval_seconds": round(retrieval_seconds, 6),
             }
-            if args.multiple_pages:
+            if args.multiple_pages or args.answer_mode != "auto":
                 record["selected_evidence"] = [
                     {
                         "id": f"E{i}",
@@ -553,6 +618,10 @@ def main() -> None:
                 record["status"] = "NOT_COVERED"
             elif args.retrieve_only:
                 record["status"] = "retrieved"
+            elif args.answer_mode == "text":
+                record.update(ask_text_pages(case["question"], selected))
+            elif args.answer_mode == "image":
+                record.update(ask_image_pages(case["question"], selected, documents))
             elif case.get("scan_units") and selected[0]["route"] != "image":
                 record.update(status="NOT_COVERED", reason="scan_evidence_unavailable")
             else:
@@ -568,12 +637,14 @@ def main() -> None:
                             root / "tessdata",
                         )
                     )
-                record["seconds_excluding_index"] = round(
-                    retrieval_seconds + perf_counter() - start, 6
-                )
+            record["seconds_excluding_index"] = round(
+                retrieval_seconds + perf_counter() - start, 6
+            )
             output.write(json.dumps(record) + "\n")
             output.flush()
             print(case["id"], record["status"], flush=True)
+            if record["status"] == "blocked":
+                raise SystemExit(1)
 
 
 if __name__ == "__main__":

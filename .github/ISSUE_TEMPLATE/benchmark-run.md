@@ -10,6 +10,8 @@ title: "Run <suite> <case IDs>"
 - Suite and exact case IDs, or explicitly all cases
 - Retrieval only or answer generation
 - Single page or multiple pages
+- Retrieval depth (`--top-k`, default 3; capstone requires 5)
+- Answer mode (`--answer-mode auto`, `text`, or `image`; image comparator uses full pages)
 - Python, Ollama, and required model tags
 - Local input pack and directory
 - Number of runs, with one as the default

@@ -24,6 +24,7 @@ def approved_file(commit: str, paths: tuple[str, ...]) -> bytes:
 def check_evidence(
     folder: Path, commit: str, suite: str, case: str | None = None,
     retrieve_only: bool = False, multiple_pages: bool = False,
+    top_k: int = 3, answer_mode: str = "auto",
 ) -> None:
     """Raise ValueError for incomplete evidence. Leave submitted files untouched."""
     import hashlib
@@ -31,10 +32,10 @@ def check_evidence(
     if not re.fullmatch(r"[0-9a-f]{40}", commit):
         raise ValueError("Use the full reviewed commit SHA from the run issue.")
     legacy = {"pilot": "inputs.json", "regression": "regression_inputs.json"}
-    manifest_bytes = approved_file(commit, (
-        f"data/suites/{SUITES[suite]}",
-        f"poc-visual/holdout/page_retrieval/{legacy[suite]}",
-    ))
+    paths = (f"data/suites/{SUITES[suite]}",)
+    if suite in legacy:
+        paths += (f"poc-visual/holdout/page_retrieval/{legacy[suite]}",)
+    manifest_bytes = approved_file(commit, paths)
     manifest = json.loads(manifest_bytes)
     runner_bytes = approved_file(commit, (
         "src/retrieval/page_retrieval.py",
@@ -63,6 +64,9 @@ def check_evidence(
     for field, expected in expected_info.items():
         if info.get(field) != expected:
             raise ValueError(f"Run metadata mismatch: {field}")
+    for field, expected, default in (("top_k", top_k, 3), ("answer_mode", answer_mode, "auto")):
+        if info.get(field, default) != expected:
+            raise ValueError(f"Run metadata mismatch: {field}")
     if type(info.get("exit_code")) is not int or info["exit_code"] != 0:
         raise ValueError("The runner did not finish successfully. Review runner.log.")
     if not info.get("started_utc") or not info.get("finished_utc"):
@@ -74,6 +78,12 @@ def check_evidence(
     if not records or records[0].get("type") != "index":
         raise ValueError("The first response record must describe the index.")
     documents = records[0]["documents"]
+    if suite == "capstone" and records[0].get("retrieve_only") is not retrieve_only:
+        raise ValueError("Index mode mismatch: retrieve_only")
+    if "expected_total_pages" in manifest:
+        total = sum(sum(doc["pages"].values()) for doc in documents)
+        if total != manifest["expected_total_pages"]:
+            raise ValueError("Index page count does not match the approved corpus.")
     if sorted(item["source"] for item in documents) != sorted(
         item["id"] for item in manifest["documents"]
     ):
@@ -89,6 +99,13 @@ def check_evidence(
     }
     for item in queries:
         label = item["case_id"]
+        if suite == "capstone" and not isinstance(item.get("candidates"), list):
+            raise ValueError(f"{label} is missing a valid candidates list.")
+        for field, expected, default in (
+            ("top_k", top_k, 3), ("answer_mode", answer_mode, "auto"),
+        ):
+            if item.get(field, default) != expected or records[0].get(field, default) != expected:
+                raise ValueError(f"{label} response mode mismatch: {field}")
         if item.get("status") == "blocked":
             raise ValueError(f"{label} is blocked. Report the error before any retry.")
         if item.get("status") not in statuses:
@@ -97,7 +114,10 @@ def check_evidence(
         replies = [item, *attempts]
         if any(reply.get("status") == "blocked" or reply.get("error") for reply in replies):
             raise ValueError(f"{label} contains an execution error. Report it before any retry.")
-        if not retrieve_only and item.get("status") != "NOT_COVERED" and not any(
+        needs_raw = item.get("status") != "NOT_COVERED" or (
+            suite == "capstone" and answer_mode != "auto" and bool(item.get("candidates"))
+        )
+        if not retrieve_only and needs_raw and not any(
             isinstance(reply.get("raw_response"), dict) and reply["raw_response"]
             for reply in replies
         ):
@@ -112,11 +132,14 @@ def main() -> int:
     parser.add_argument("--case")
     parser.add_argument("--retrieve-only", action="store_true")
     parser.add_argument("--multiple-pages", action="store_true")
+    parser.add_argument("--top-k", type=int, choices=range(1, 21), default=3)
+    parser.add_argument("--answer-mode", choices=("auto", "text", "image"), default="auto")
     args = parser.parse_args()
     try:
         check_evidence(
             args.folder, args.commit, args.suite, args.case,
             args.retrieve_only, args.multiple_pages,
+            args.top_k, args.answer_mode,
         )
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
         print(f"Evidence check failed: {error}")

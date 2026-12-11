@@ -1,0 +1,145 @@
+{
+  "expected_total_pages": 450,
+  "documents": [
+    {
+      "id": "2024-Annual-Comprehensive-Financial-Report",
+      "issuer": "El Paso Employees Retirement Trust",
+      "file": "pdfs/2024-Annual-Comprehensive-Financial-Report.pdf",
+      "sha256": "951fa11812f5b69b502ad905c559395c76aee110a3b3fe2e35157c32506f6341"
+    },
+    {
+      "id": "2025032701037",
+      "issuer": "BeiGene",
+      "file": "pdfs/2025032701037.pdf",
+      "sha256": "baed587307e00089d058c8f83e21e3482be415385c11b194bf6937a7638e92b7"
+    },
+    {
+      "id": "Annual-Audit-Report-2023-2024",
+      "issuer": "Management and Development Foundation MDF",
+      "file": "pdfs/Annual-Audit-Report-2023-2024.pdf",
+      "sha256": "3d9e2a59bf6f10b3cbd150a2bd34e3212455a57bd65cf4960cbfaea16bfffc76"
+    },
+    {
+      "id": "FY24_Q4_Consolidated_Financial_Statements",
+      "issuer": "Apple",
+      "file": "pdfs/FY24_Q4_Consolidated_Financial_Statements.pdf",
+      "sha256": "af9646018330484238d357f1168ae74194fd768f4ea9921e4b2828c88309320c"
+    },
+    {
+      "id": "MSC_General_Investor_Presentation_Fiscal_2024_Q4",
+      "issuer": "MSC Industrial Direct",
+      "file": "pdfs/MSC_General_Investor_Presentation_Fiscal_2024_Q4.pdf",
+      "sha256": "32bf1cd224fbeaf3eeb4cef040d68cf219178cc1b2f29fb799c22241e790ad43"
+    },
+    {
+      "id": "MSCI 2024 Annual Report",
+      "issuer": "MSCI",
+      "file": "pdfs/MSCI 2024 Annual Report.pdf",
+      "sha256": "bd7b5112b56b0215279e10fb672e43980e2f6f1c65f00c133ab0081992d1a2b3"
+    },
+    {
+      "id": "P1648071cc8a050af18c651fbf05a712e93",
+      "issuer": "Rwanda Public Finance Management Reform Project",
+      "file": "pdfs/P1648071cc8a050af18c651fbf05a712e93.pdf",
+      "sha256": "a484412a657a75b09fa44ab6cd987cdc76b3ad5b8c332a136ea27213ee5aa332"
+    }
+  ],
+  "questions": [
+    {
+      "id": "Q01",
+      "question": "In BeiGene, Ltd.'s 2024 annual results announcement, under which accounting standard were the consolidated results prepared, and what is BeiGene's Hong Kong Stock Exchange stock code?"
+    },
+    {
+      "id": "Q02",
+      "question": "Who are the independent external auditors for the City of El Paso Employees Retirement Trust FY2024 financial statements, and what audit opinion did they issue?"
+    },
+    {
+      "id": "Q03",
+      "question": "According to MSCI Inc.'s FY2024 Segment Results, what drove the 9.9% increase in Index segment operating revenues, and what would the growth rate have been after adjusting for the Foxberry acquisition and foreign currency fluctuations?"
+    },
+    {
+      "id": "Q04",
+      "question": "According to MSC Industrial Direct's company overview slide, in what year was MSC founded, on which stock exchange and ticker symbol is it listed, and how many SKUs does it offer?"
+    },
+    {
+      "id": "Q05",
+      "question": "In Apple Inc.'s FY24 Q4 Reconciliation of Non-GAAP to GAAP Results of Operations, what were Apple's GAAP vs. Non-GAAP adjusted Net Income and Diluted EPS for the Twelve Months Ended September 28, 2024, and what was the Non-GAAP adjustment amount?"
+    },
+    {
+      "id": "Q06",
+      "question": "From BeiGene, Ltd.'s Consolidated Statements of Operations for the Year Ended December 31, 2024 (in US$'000), what were Product revenue (net), Collaboration revenue, Total revenues, and Research and development expenses?"
+    },
+    {
+      "id": "Q07",
+      "question": "In the City of El Paso Employees Retirement Trust multi-year Statements of Changes in Net Position Available for Benefits (2017-2024), which fiscal year had the highest Net Position Available for Benefits at End of Year, and what was that exact dollar amount?"
+    },
+    {
+      "id": "Q08",
+      "question": "From MSC Industrial Direct's GAAP and Non-GAAP cash flow reconciliation table (slide 28), what were Net cash provided by operating activities, Expenditures for property, plant and equipment, Free cash flow, and Free cash flow conversion for Fiscal Year Ended August 31, 2024?"
+    },
+    {
+      "id": "Q09",
+      "question": "In MSC Industrial Supply's Clear Capital Allocation Priorities donut chart (~$1.7B capital deployed, FY 2021-FY 2024), match each color-coded slice to its percentage: Ordinary Dividend, Share Repurchases, Capex, Special Dividend, and M&A."
+    },
+    {
+      "id": "Q10",
+      "question": "Based on the Operating Cash Flow vs. CapEx line chart on MSC's Track Record of Growth and Resilience slide, in which year did Operating Cash Flow peak near $700 million, and approximately what level did it return to in 2024?"
+    },
+    {
+      "id": "Q11",
+      "question": "According to MSC's Highly Fragmented Industrial Distribution Market visual pyramid chart, what share of Customer Count and Revenue Potential do Large (>250 employees) and Very Small (1-9 employees) companies each represent?"
+    },
+    {
+      "id": "Q12",
+      "question": "On MSC's Q1 FY2025 Outlook slide (ADS YoY Trends bar chart), what were the quarterly ADS YoY percentages for 1Q'24, 2Q'24, 3Q'24, and 4Q'24, and which single month in FY2024 shows the steepest negative bar?"
+    },
+    {
+      "id": "Q13",
+      "question": "On MSCI Inc.'s Five-Year Stock Performance Graph (assuming $100 invested on December 31, 2019), rank MSCI Inc., S&P 500, and MSCI USA Financials Index from highest to lowest ending value on December 31, 2024, and state each exact ending value."
+    },
+    {
+      "id": "Q14",
+      "question": "From the scanned Statement of Financial Position of Management and Development Foundation (MDF) as at 30 June 2024, what were Total Assets, Cash and Bank Balance, and Restricted Funds (in Rupees)?"
+    },
+    {
+      "id": "Q15",
+      "question": "Who was the engagement partner for UHY Hassan Naeem & Co.'s independent auditor's report on Management and Development Foundation (MDF), and on what date was the report signed in Karachi?"
+    },
+    {
+      "id": "Q16",
+      "question": "From the Rwanda Public Finance Management Reform Project scanned audited financial statements for the year ended 30 June 2024, what were Total revenues (A), Total expenses (B), Surplus for the period (D), and Total assets as at 30 June 2024 (in Frw)?"
+    },
+    {
+      "id": "Q17",
+      "question": "In Appendix 2 (Delays in bids evaluation process) of the Rwanda PFM Reform Project Compliance Audit Report, how many days were taken versus how many days should have been used for each delayed tender, what was the evaluation delay in days, and what was the combined contract amount in Frw?"
+    },
+    {
+      "id": "Q18",
+      "question": "Using Apple Inc.'s Twelve Months Ended September 28, 2024 Statement of Operations, calculate Services net sales as a percentage of Total net sales, and the year-over-year dollar and percentage growth in Services net sales from FY2023 to FY2024."
+    },
+    {
+      "id": "Q19",
+      "question": "Using MSCI Inc.'s FY2024 and FY2023 financial results (in thousands), calculate MSCI's FY2024 operating margin (%) and the dollar and percentage increase in Operating revenues from FY2023 to FY2024."
+    },
+    {
+      "id": "Q20",
+      "question": "From Management and Development Foundation (MDF)'s scanned Statement of Financial Activities, calculate the year-over-year increase (in Rupees and %) in total Funds Utilized from 30 June 2023 to 30 June 2024, and the share of FY2024 expenses spent on Projects versus Operating Costs."
+    },
+    {
+      "id": "Q21",
+      "question": "What was Tesla's total automotive revenue and vehicle delivery count in FY2024?"
+    },
+    {
+      "id": "Q22",
+      "question": "What will MSCI Inc.'s stock price and operating revenue be in FY2026, and should investors buy MSCI shares now?"
+    },
+    {
+      "id": "Q23",
+      "question": "What was NVIDIA's Data Center revenue in FY2025 according to its annual report?"
+    },
+    {
+      "id": "Q24",
+      "question": "What was the City of El Paso Employees Retirement Trust's net investment return for the fiscal year ended August 31, 2025?"
+    }
+  ]
+}

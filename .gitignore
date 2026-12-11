@@ -9,6 +9,7 @@ __pycache__/
 # Large PoC data, local PDFs, OCR data & run outputs
 /data/pilot/
 /data/regression/
+/data/capstone/
 /data/holdout/source-pdfs/
 /data/holdout/tessdata/
 /data/cases/storage/

@@ -11,7 +11,7 @@ HOLDOUT_DIR = DATA_DIR / "holdout"
 RESULTS_DIR = ROOT / "results"
 PAGE_RETRIEVAL_RUNNER = ROOT / "src" / "retrieval" / "page_retrieval.py"
 
-SUITES = {"pilot": "pilot.json", "regression": "regression.json"}
+SUITES = {"pilot": "pilot.json", "regression": "regression.json", "capstone": "capstone.json"}
 OCR_SHA256 = "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2"
 
 

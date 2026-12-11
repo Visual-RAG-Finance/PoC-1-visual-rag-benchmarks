@@ -10,6 +10,12 @@
 
 ## How to Fill This Out (For Pair A & Pair B)
 
+**Pair A preparation status, 11 December 2026:** The shared runtime suite and offline scoring workflow are prepared in [the run guide](../docs/CAPSTONE_RUN.md). Actual PDF/450-page validation, model runs, human scoring, and resource measurements are pending. The earlier eight-case 7/8 strict result uses different inputs and cannot fill this table.
+
+**Method note:** Pair A's prepared comparators use PyMuPDF/Tesseract text versus 160 DPI full-page images, with the same first three pages from lexical top-five retrieval. They do not test native Docling or high-resolution region crops. The crop cells below remain pending unless a separate crop experiment is run; record full-page results in separately labelled columns/rows. Keep raw retrieval ranks separate from later evidence selection. Pair C's prefilled numbers remain submitted results pending cross-pair evidence/rubric checks.
+
+**Metric note:** Hit@5 means at least one annotated target page appears in the top five. Annotated-page Recall@5 averages the fraction of annotated pages retrieved per answerable question. They differ for multi-page lists. Pair A also reports complete annotated-target-set coverage and MRR@5 (first target rank, truncated to five). Confirm each pair's definitions before treating the values as directly comparable. QA uses 20 answerable questions; refusal uses four; combined success uses 24. Count partial answers separately from strict passes.
+
 1. Confirm you ran against the **exact same 7 PDFs (`450` pages)** and **24 questions (`Q01–Q24`)** from `data/questions.json`.
 2. Fill in your `[TBD]` cells in Tables 1–3 and add 2–3 key takeaways in Section 4.
 3. Send the updated Markdown back so we can merge it into the final Capstone I slide deck and `vision-first-findings.md`.
