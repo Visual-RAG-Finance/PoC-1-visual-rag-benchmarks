@@ -6,6 +6,8 @@ Standalone tests for the English financial PDF proof of concept. The full-PDF ru
 
 For the seven-PDF / 450-page / 24-question benchmark, read [the shared capstone results](docs/CAPSTONE_SHARED_RESULTS.md) and [cross-story comparison](data/CAPSTONE_CROSS_STORY_COMPARISON.md). Reviewed strict QA is text 9/20 versus full-page image 7/20, with exact refusal 4/4 versus 1/4. These results are separate from the eight-case findings below. Context settings, failed/diagnostic exclusions, per-case judgments, and resource limits are recorded in the shared report.
 
+The [Pair B evidence review](docs/PAIR_B_RESULTS_REVIEW.md) adds checked page-based retrieval results: dense Hit@5 15/20 versus hybrid + reranker 14/20. Its score gate rejects 2/4 out-of-scope queries with 1/20 answerable false rejection. This is retrieval evidence, not QA accuracy; uncommitted-run provenance remains qualified. Pair C's figures remain submitted pending independent review.
+
 Read [the final findings](docs/visual-findings.md) for the feasibility verdict, source evidence, and limitations. The two integrated batches at reviewed code `434023c` scored 7/8 strict final passes after built-in correction; this is a result on eight selected cases, not a production accuracy estimate. The report also audits the earlier 32-record model comparison and corrects the 7B Apple currency score.
 
 ## Project Structure (`src/` & `data/`)
