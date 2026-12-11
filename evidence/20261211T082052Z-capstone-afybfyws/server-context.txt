@@ -1,0 +1,5 @@
+﻿Context validation:
+- run.json records image_num_ctx = 16384 for both the diagnostic and full suite.
+- Ollama server log shows llama-server starting with -c 16384 for the 16384 runs.
+- No 'exceeds the available context size' error appears after 08:20 UTC. The only such entry in the log is the original 8192 Q01 rejection at 14:11:39 local (UTC+7), preserved in PR #14 evidence.
+- The diagnostic and full-suite runs are separate; their Q01 answers must not be pooled.

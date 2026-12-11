@@ -1,0 +1,15 @@
+﻿Command:
+python run_benchmark.py --commit 28051588972d8ebd1248099aaa1e774ac2d83d7d --suite capstone --input-dir data/capstone --top-k 5 --multiple-pages --answer-mode image --image-num-ctx 16384
+
+Python: 3.12.10
+PyMuPDF: 2.2
+SQLite: 3.49.1
+Ollama: 0.40.21
+Model: qwen2.5vl:3b (fb90415cde1e)
+Image context: 16384
+Image input: three full pages at 160 DPI, same prompt and selected pages
+CPU: AMD Ryzen 7 7435HS, 8 cores / 16 logical processors
+RAM: 63.7 GB
+GPU: NVIDIA GeForce RTX 4060 Laptop, 8188 MiB, driver 591.66
+Power scheme: Balanced
+Resource sampling: 2 s interval; see resources.csv and resources-summary.txt
