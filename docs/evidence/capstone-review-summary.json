@@ -1,0 +1,146 @@
+{
+  "text_answerable": {
+    "strict_passes": 9,
+    "total": 20
+  },
+  "image_answerable": {
+    "strict_passes": 7,
+    "total": 20
+  },
+  "text_refusal_protocol": {
+    "passes": 4,
+    "total": 4
+  },
+  "image_refusal_protocol": {
+    "passes": 1,
+    "total": 4
+  },
+  "image_semantic_refusal": {
+    "passes": 2,
+    "total": 4,
+    "note": "Q22 and Q23; Q22 fails the required output protocol."
+  },
+  "text_combined": {
+    "passes": 13,
+    "total": 24
+  },
+  "image_combined": {
+    "passes": 8,
+    "total": 24
+  },
+  "image_status_counts": {
+    "answered": 20,
+    "invalid_citation": 3,
+    "NOT_COVERED": 1
+  },
+  "categories": {
+    "calculation": {
+      "total": 3,
+      "text_strict": 1,
+      "image_strict": 0
+    },
+    "complex_table": {
+      "total": 4,
+      "text_strict": 2,
+      "image_strict": 0
+    },
+    "digital_prose": {
+      "total": 4,
+      "text_strict": 3,
+      "image_strict": 4
+    },
+    "out_of_scope": {
+      "total": 4,
+      "text_strict": 4,
+      "image_strict": 1
+    },
+    "scanned_page": {
+      "total": 4,
+      "text_strict": 2,
+      "image_strict": 1
+    },
+    "visual_chart": {
+      "total": 5,
+      "text_strict": 1,
+      "image_strict": 2
+    }
+  },
+  "diagnostic_pooled": false,
+  "image_context": 16384,
+  "text_context": 8192,
+  "scoring_basis": "Shared question wording and reference; saved text source evidence; same units, calculation-completeness and supporting-page citation rules for both modes. No independent model or original-PDF reproduction.",
+  "review_date": "2026-12-11",
+  "runs": {
+    "retrieval": {
+      "run_id": "20261211T063128Z-capstone-b9sp9eiy",
+      "commit": "3d344a4a4db9c6c8dfed7b0d4720029fa2f10245",
+      "pr": 13,
+      "responses_sha256": "2a158be9a6c9d63607c14d0b2329e3af7885ff699e06d7e10d08018dfda96a8f"
+    },
+    "text": {
+      "run_id": "20261211T064516Z-capstone-xa8iupkh",
+      "commit": "3d344a4a4db9c6c8dfed7b0d4720029fa2f10245",
+      "pr": 14,
+      "responses_sha256": "484d098a1c22eb13dbfaa9ec46ba103c8381d075775a74ce9f339accc752116b"
+    },
+    "image_blocked_8192": {
+      "run_id": "20261211T071101Z-capstone-qqpraq6b",
+      "pr": 14,
+      "scored": false
+    },
+    "image_q01_diagnostic": {
+      "run_id": "20261211T082052Z-capstone-afybfyws",
+      "commit": "28051588972d8ebd1248099aaa1e774ac2d83d7d",
+      "pr": 16,
+      "responses_sha256": "cc6216f6c49e91a338b1d36c9fe27324c340de20e70931fc49ae2c3afef4e074",
+      "scored": false
+    },
+    "image_full": {
+      "run_id": "20261211T082222Z-capstone-0gntb5iv",
+      "commit": "28051588972d8ebd1248099aaa1e774ac2d83d7d",
+      "pr": 16,
+      "source_pr_head": "1aa13da22d7dd98283b9da8ddce8398145f17db9",
+      "responses_sha256": "967481144396f7be7600632b8fee44560b485f205774944a101fc25cd20ec5d4"
+    }
+  },
+  "retrieval": {
+    "answerable_count": 20,
+    "hit_at_1": 0.7,
+    "hit_at_5": 0.9,
+    "page_recall_at_5": 0.875,
+    "mrr_at_5": 0.775,
+    "complete_target_set_at_5": 0.85
+  },
+  "measurements": {
+    "scope": "One completed run per arm. GPU-wide/system-used two-second sampled maxima; no 4GB-machine test. Query time excludes index and includes rendering/loading where present.",
+    "text": {
+      "index_seconds": 31.742351,
+      "mean_query_seconds": 61.77832841666667,
+      "mean_request_seconds": 61.77658783333333,
+      "gpu_wide_max_mib": 5093,
+      "system_ram_used_max_gb": 16.44,
+      "python_working_set_max_mb": 524.3,
+      "ollama_working_set_max_mb": 364.7,
+      "resource_samples": 706
+    },
+    "image": {
+      "index_seconds": 32.214127,
+      "mean_query_seconds": 14.938856375,
+      "mean_request_seconds": 14.665009416666667,
+      "gpu_wide_max_mib": 6360,
+      "system_ram_used_max_gb": 17.82,
+      "python_working_set_max_mb": 577.1,
+      "ollama_working_set_max_mb": 374.0,
+      "resource_samples": 186
+    }
+  },
+  "rubric_adjudications": [
+    "Q02 accepts alternative supporting p9.",
+    "Q03 driver percentages are not explicitly required.",
+    "Q05 singular adjustment amount means net-income adjustment.",
+    "Missing currency/scale fails standalone financial completeness in either mode.",
+    "Q10 image fails citation support independently of approximate chart tolerance.",
+    "Q19 fails incomplete calculation/dollar amount, not alternative page IDs or one-decimal source precision.",
+    "Extra citations alone are not penalized when necessary support is present; citation precision is not separately scored."
+  ]
+}

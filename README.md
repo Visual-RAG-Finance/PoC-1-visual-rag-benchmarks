@@ -4,6 +4,8 @@ Standalone tests for the English financial PDF proof of concept. The full-PDF ru
 
 ## Reviewed PoC findings
 
+For the seven-PDF / 450-page / 24-question benchmark, read [the shared capstone results](docs/CAPSTONE_SHARED_RESULTS.md) and [cross-story comparison](data/CAPSTONE_CROSS_STORY_COMPARISON.md). Reviewed strict QA is text 9/20 versus full-page image 7/20, with exact refusal 4/4 versus 1/4. These results are separate from the eight-case findings below. Context settings, failed/diagnostic exclusions, per-case judgments, and resource limits are recorded in the shared report.
+
 Read [the final findings](docs/visual-findings.md) for the feasibility verdict, source evidence, and limitations. The two integrated batches at reviewed code `434023c` scored 7/8 strict final passes after built-in correction; this is a result on eight selected cases, not a production accuracy estimate. The report also audits the earlier 32-record model comparison and corrects the 7B Apple currency score.
 
 ## Project Structure (`src/` & `data/`)
@@ -37,7 +39,7 @@ For teammates and AI agents: start with [AGENTS.md](AGENTS.md) (shared context, 
 
 ## Set up once
 
-For the separate seven-PDF / 450-page / Q01-Q24 comparison, use [the shared capstone run guide](docs/CAPSTONE_RUN.md). The `capstone` suite supports top-five retrieval and explicit text/full-page image comparators. Its runtime manifest excludes expected answers and target pages. Shared-corpus results remain pending; do not reuse the earlier 7/8 score in that table.
+For the separate seven-PDF / 450-page / Q01-Q24 comparison, use [the shared capstone run guide](docs/CAPSTONE_RUN.md). The `capstone` suite supports top-five retrieval and explicit text/full-page image comparators. Its runtime manifest excludes expected answers and target pages. Measured results are in the shared report linked above; keep the earlier eight-case 7/8 score separate.
 
 1. Clone this repository and install Python 3.12 and Git.
 2. In a virtual environment, run `python -m pip install -r requirements-dev.txt`. Run `python -m pytest -q` to check the scripts without calling a model.

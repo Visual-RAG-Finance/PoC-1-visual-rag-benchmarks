@@ -1,6 +1,8 @@
 # Shared capstone benchmark: preparation, run, and scoring
 
-This is an additional experiment for `data/CAPSTONE_CROSS_STORY_COMPARISON.md`. The eight-case pilot/regression finding remains separate. No shared-corpus scores or hardware results are available from this preparation work.
+This guide covers the shared experiment for `data/CAPSTONE_CROSS_STORY_COMPARISON.md`. The eight-case pilot/regression finding remains separate. The procedure below documents how to produce reviewable evidence; measured outcomes are in the shared-results report.
+
+**Results available:** The later shared runs are reviewed in [CAPSTONE_SHARED_RESULTS.md](CAPSTONE_SHARED_RESULTS.md): text QA 9/20, image QA 7/20; exact refusal 4/4 and 1/4. The full image retry at context 16384 completed. Its separate Q01 diagnostic and the original blocked 8192 attempt are excluded from full-suite scores. This document remains the run procedure; use the results report for measured outcomes and limitations.
 
 ## What this version measures
 
@@ -12,7 +14,7 @@ This is an additional experiment for `data/CAPSTONE_CROSS_STORY_COMPARISON.md`. 
 
 Each model run asks all Q01-Q24 once, temperature zero, unloading after each request. Forced text/image modes bypass automatic routing and previous-page expansion so their selected evidence is identical. Up to three pages are supplied even when only one is relevant. This may exceed the vision model's context or available memory: such a failure is a blocked run to report, not permission to reduce the resolution or change models. Effective vision token resizing is controlled by the recorded Ollama/model version; 160 DPI describes the PNG input, not a guarantee about the model's internal resolution.
 
-PR #14's image run was blocked at Q01. The operator's subsequent server log reports 9052 input tokens against an 8192-token context. The explicit image context is now configurable using `--image-num-ctx` (default 8192); [the retry guide](IMAGE_CONTEXT_RETRY.md) proposes a separately recorded 16384-token retry after code review. Pass the same option to the evidence checker. Original examples below retain the historical setting. A larger context is not yet verified on the model machine and may need more memory. Text and automatic routing settings remain as before.
+PR #14's image run was blocked at Q01. The operator's subsequent server log reports 9052 input tokens against an 8192-token context. The explicit image context is configurable using `--image-num-ctx` (default 8192); [the retry guide](IMAGE_CONTEXT_RETRY.md) records the separately labelled 16384-token retry, completed in PR #16. Pass the same option to the evidence checker. Original examples below retain the historical setting. Completion at 16384 on Hem's machine does not guarantee other requests or hardware fit. Text and automatic routing settings remain as before.
 
 This is an end-to-end lexical-retrieval comparison with separate reading representations. It is not a known-page crop-reading test, native Docling benchmark, PoC 2 hybrid search, or PoC 3 vision indexing. The comparison template's originally requested crop arm still needs a separately defined crop experiment if the team requires that exact method. Do not relabel this image result as crop accuracy. An optional `--answer-mode auto` experiment would measure the prototype router and must have its own run request.
 

@@ -1,5 +1,7 @@
 # Image comparator context retry
 
+**Validation completed:** PR #16 contains a successful Q01 diagnostic and a separate completed full-suite image run at context 16384. The [shared-results review](CAPSTONE_SHARED_RESULTS.md) scores the full run only. These results resolve the observed Q01 execution failure; they do not establish accuracy or memory guarantees for other documents/hardware. The procedure below preserves how that retry was defined.
+
 ## Confirmed failure and limited change
 
 The blocked image attempt in PR #14 is `evidence/20261211T071101Z-capstone-qqpraq6b/`, run at `3d344a4a4db9c6c8dfed7b0d4720029fa2f10245`. Its first request used three full-page images at 160 DPI and an Ollama context of 8192. The operator-provided server-log screenshot identifies the exact rejection: 9052 request tokens exceed the available 8192 context. The local log time was 14:11:39 at UTC+7. No model reply was produced.

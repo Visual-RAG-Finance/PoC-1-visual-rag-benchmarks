@@ -179,6 +179,8 @@ git status -s
 
 ### Shared capstone suite
 
+Reviewed outputs are in [CAPSTONE_SHARED_RESULTS.md](CAPSTONE_SHARED_RESULTS.md), `docs/evidence/capstone-case-scores.csv`, and `docs/evidence/capstone-review-summary.json`. They back Pair A's measured cells in `data/CAPSTONE_CROSS_STORY_COMPARISON.md` and keep source/run IDs, scoring judgments, context settings, resource scope, and excluded diagnostics explicit. They are offline reports, not runtime inputs. Pair B/C submitted results are preserved pending their own evidence/rubric alignment.
+
 | Path | Responsibility |
 | --- | --- |
 | `data/suites/capstone.json` | Seven shared PDF hashes, expected 450-page total, and 24 question texts; no reference answers or target pages. |
