@@ -1,0 +1,9 @@
+﻿Run: 20261211T082052Z-capstone-afybfyws (Q01 diagnostic)
+Samples: 35 at 2 s interval
+Window: 2026-12-11T08:20:45Z to 2026-12-11T08:21:59Z
+Max GPU-wide used memory: 6278 MiB of 8188 MiB
+Max system RAM used: 17.4 GB of 63.7 GB
+Max python working set: 571.2 MB
+Max ollama working set: 89.9 MB
+Definitions: GPU memory from nvidia-smi (GPU-wide, includes other activity); system RAM used = total - free physical; process values sum matching process names.
+Caveat: sampled maximum is not an instantaneous peak; one Q01 request only.
