@@ -102,11 +102,24 @@ def json_loads(raw: str) -> Any:
     return json.loads(raw)
 
 
-def format_evidence_blocks(evidence: dict[str, dict[str, Any]]) -> str:
-    """Format retrieved text evidence blocks with metadata headers for LLM prompts."""
-    blocks = [
-        f"\n\nEvidence ID: {eid} (Document: {page['doc_id']}, Page: {page['page']}, "
-        f"Parser: {page['parser_used']})\n{page['evidence_text']}"
-        for eid, page in evidence.items()
-    ]
+def format_evidence_blocks(
+    evidence: dict[str, dict[str, Any]], max_total_chars: int = 9500
+) -> str:
+    """Format retrieved evidence blocks with a total character budget protecting num_ctx=4096."""
+    blocks: list[str] = []
+    remaining = max_total_chars
+    for eid, page in evidence.items():
+        if remaining <= 200:
+            break
+        header = (
+            f"\n\nEvidence ID: {eid} (Document: {page['doc_id']}, Page: {page['page']}, "
+            f"Parser: {page['parser_used']})\n"
+        )
+        body = str(page["evidence_text"])
+        budget = max(0, remaining - len(header))
+        if len(body) > budget:
+            body = body[:budget].rstrip() + "\n[...truncated for context budget]"
+        block = header + body
+        blocks.append(block)
+        remaining -= len(block)
     return "".join(blocks)

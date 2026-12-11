@@ -8,6 +8,7 @@ from PIL import Image, ImageDraw
 
 from src.indexing.extractors import DoclingPageExtractor, trim_whitespace_pil
 from src.indexing.ocr import (
+    compact_markdown_text,
     compact_page_text,
     extract_heading_text,
     preprocess_scan_for_ocr,
@@ -45,6 +46,14 @@ def test_compact_page_text_and_extract_heading() -> None:
     )
     assert extract_heading_text(compacted, max_lines=2) == (
         "CONSOLIDATED  STATEMENTS  OF  INCOME\n2024  2023"
+    )
+    padded_md = (
+        "| Item               |   2024   |   2023   |\n"
+        "|--------------------|----------|----------|\n"
+        "| Services           | $ 96,169 | $ 85,200 |\n"
+    )
+    assert compact_markdown_text(padded_md) == (
+        "|Item|2024|2023|\n|---|---|---|\n|Services|$ 96,169|$ 85,200|"
     )
 
 

@@ -79,6 +79,23 @@ def compact_page_text(text: str) -> str:
     return "\n".join(compacted)
 
 
+def compact_markdown_text(md_text: str) -> str:
+    """Strip visual pipe-padding whitespace and long separator dashes from Docling Markdown."""
+    compacted: list[str] = []
+    for raw_line in md_text.splitlines():
+        stripped = raw_line.strip()
+        if not stripped:
+            continue
+        if "|" in stripped:
+            cleaned = re.sub(r"\s*\|\s*", "|", stripped)
+            cleaned = re.sub(r"-{3,}", "---", cleaned)
+            cleaned = re.sub(r" {2,}", " ", cleaned)
+        else:
+            cleaned = re.sub(r"[ \t]{2,}", " ", stripped)
+        compacted.append(cleaned)
+    return "\n".join(compacted)
+
+
 def extract_heading_text(compact_text: str, max_lines: int = 6) -> str:
     """Return the top non-empty lines of compacted page text for heading indexing."""
     lines = [line.strip() for line in compact_text.splitlines() if line.strip()]

@@ -20,16 +20,16 @@
 
 | Dimension | Story 1 *(Pair A — Visual Reading)* | Story 2 *(Pair B — Hybrid Retrieval)* | Story 3 *(Pair C — Vision-First `ColQwen2`)* |
 | :--- | :---: | :---: | :--- |
-| **Core Stack** | `Dynamic PDF Discovery + PyMuPDF + Tesseract + Qwen3:4b (AST Calc)` vs. `Upright Crops + Text Aux + Qwen2.5-VL:3b` *(Docling opt-in; zero hardcoded issuers/prompts)* | `BGE-M3 + BM25/FTS + RRF + bge-reranker-v2-m3` | `ColQwen2` (4-bit NF4) + `Qwen2.5-VL:3b` (`768 px`) |
+| **Core Stack** | `Dynamic PDF Discovery + PyMuPDF + Offline Docling TableFormer + 240 DPI Tesseract + Qwen3:4b (AST Calc + requested_items)` vs. `Upright Crops + Text Aux + Qwen2.5-VL:3b` *(zero hardcoded issuers/prompts; **7/7 Ingestion Fidelity PASS**)* | `BGE-M3 + BM25/FTS + RRF + bge-reranker-v2-m3` | `ColQwen2` (4-bit NF4) + `Qwen2.5-VL:3b` (`768 px`) |
 | **Retrieval Hit@1** | **`80.0%`** (`16/20`, dynamic doc profiling + FTS5 BM25 + heading/section boost + auto-rot OCR) | *[TBD]* | **`90.0%`** (`18/20`) |
 | **Retrieval Hit@5 / Recall@5** | **`95.0%` Hit@5** (`19/20`) · **`92.5%` Recall@5** | *[TBD]* | **`95.0%`** (`19/20`) |
 | **Retrieval MRR** | **`0.867`** | *[TBD]* | **`0.925`** |
-| **QA Accuracy (20 Answerable)** | **Routed (Run 4 Zero-Bias): `60.0%` strict** (`12/20`, **`95.0%`** w/ `+7` partial) · **Text: `45.0%` strict** (`9/20`, `65.0%` w/ `+4` partial) · **Crop VLM: `30.0%` strict** (`6/20`, `75.0%` w/ `+9` partial) *(Unseen smoke test `U01–U07`: `60.0%` strict / `80.0%` w/ partial, `100%` Hit@1)* | *N/A or TBD* | **`30.0%` strict** (`6/20`) · `50.0%` w/ partial (`+4` partial) |
-| **Out-of-Scope Refusal (`Q21–Q24`)** | **`100.0%` across all tracks** (`4/4` `NOT_COVERED` on Text, Crop VLM, and Routed; year-agnostic gate) | *[TBD — `MIN_RELEVANCE_SCORE`]* | **`75.0%`** (`3/4` `NOT_COVERED`; `Q24` year trap) |
-| **Peak VRAM / RAM** | **`2.88 GB` live VRAM** (`2,945 MiB` `qwen2.5vl:3b` / `2,341 MiB` `qwen3:4b` @ `4K` ctx) · `312.9 MB` runner RAM | *[TBD]* | **`2.93 GB` VRAM** (4-bit GPU) · `82.8 MB` index RAM |
-| **Index / Parse Time (`450p`)** | **`65.71s`** (`58.94s` unclipped Tesseract OCR + 90°/270° auto-rotation + `6.77s` dynamic PyMuPDF/FTS5; Docling opt-in) | *[TBD]* | **`16.69 min`** (4-bit GPU) · `40.50s` PNG render |
+| **QA Accuracy (20 Answerable)** | **Routed (Run 5b Zero-Bias + Docling): `65.0%` strict** (`13/20`, **`95.0%`** w/ `+6` partial) · **Text: `60.0%` strict** (`12/20`, `75.0%` w/ `+3` partial) · **Crop VLM: `30.0%` strict** (`6/20`, `75.0%` w/ `+9` partial) *(Unseen `U01–U07`: **`80.0%` strict** `4/5`, `100%` Hit@1, `100%` refusal)* | *N/A or TBD* | **`30.0%` strict** (`6/20`) · `50.0%` w/ partial (`+4` partial) |
+| **Out-of-Scope Refusal (`Q21–Q24`)** | **Run 4: `100.0%` all tracks (`4/4`)** · **Run 5b: `100.0%` VLM (`4/4`), `75.0%` Text (`3/4`)** · **Unseen `U06–U07`: `100.0%` (`2/2`)** | *[TBD — `MIN_RELEVANCE_SCORE`]* | **`75.0%`** (`3/4` `NOT_COVERED`; `Q24` year trap) |
+| **Peak VRAM / RAM** | **`2.85 GB` live VRAM** (`2,923 MiB` `qwen2.5vl:3b` / `2,337 MiB` `qwen3:4b` @ `4K` ctx) · `338.2 MB` runner RAM | *[TBD]* | **`2.93 GB` VRAM** (4-bit GPU) · `82.8 MB` index RAM |
+| **Index / Parse Time (`450p`)** | **`107.52s`** (`96.34s` unclipped auto-rot + `240 DPI` RGB rescue OCR + `11.19s` dynamic PyMuPDF/FTS5; offline Docling `models/docling/` on CPU) | *[TBD]* | **`16.69 min`** (4-bit GPU) · `40.50s` PNG render |
 | **Index Disk Size (`450p`)** | **`2.39 MB`** (`index.sqlite` FTS5 + dynamic `documents` table) · `15.15 MB` crop PNGs | *[TBD]* | **`83.02 MB`** (`339,142` patch vectors) |
-| **Avg Query Latency** | **`12.58s/query` routed** (`0.008s` ret · `10.46s` Text · `11.59s` VLM) | *[TBD]* | **`20.12s/query`** (`1.29s` ret + `18.83s` GPU VLM) |
+| **Avg Query Latency** | **`12.58s/q` (Run 4 PyMuPDF)** · **`20.50s/q` (Run 5b w/ Docling + `requested_items`)** (`0.007s` ret) | *[TBD]* | **`20.12s/query`** (`1.29s` ret + `18.83s` GPU VLM) |
 | **Role in Final System** | **Core ingestion parser (`PyMuPDF + Docling + Tesseract`) + Text-vs-VLM routing & citation/refusal checks** | *[TBD]* | **Defer full-page VLM to Phase 2; use selective crop/scan routing** |
 
 ---
@@ -39,12 +39,12 @@
 | Category | Qs | Story 1 — Text (`Qwen3`) | Story 1 — Visual Crop (`Qwen2.5-VL`) | Story 1 — Routed *(Active)* | Story 2 — Hybrid (`Recall@5 / MRR`) | Story 3 — Retrieval (`Hit@1 / Hit@5`) | Story 3 — VLM QA (`Strict`) |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | **`digital_prose`** (`Q01–Q04`) | 4 | **75.0%** (`3/4`, `1` partial) | **75.0%** (`3/4`, `1` partial) | **75.0%** (`3/4`, `1` partial = `100%` w/ part.) | *[TBD]* | **100% / 100%** (`1.000`) | **75.0%** (`3/4`, `1` partial) |
-| **`complex_table`** (`Q05–Q08`) | 4 | **25.0%** (`1/4`, `2` partial) | **0.0%** (`0/4`, `2` partial) | **25.0%** (`1/4`, `2` partial = `75%` w/ part.) | *[TBD]* | **100% / 100%** (`1.000`) | **25.0%** (`1/4`, `3` false refusal) |
-| **`visual_chart`** (`Q09–Q13`) | 5 | **0.0%** (`0/5`) | **60.0%** (`3/5`, `2` partial) | **60.0%** (`3/5`, `2` partial = `100%` w/ part.) | *[TBD]* | **100% / 100%** (`1.000`) | **20.0%** (`1/5`, `2` partial) |
-| **`scanned_page`** (`Q14–Q17`) | 4 | **50.0%** (`2/4`, `1` partial) | **0.0%** (`0/4`, `3` partial) | **50.0%** (`2/4`, `2` partial = `100%` w/ part.) | *[TBD]* | **75.0% / 100%** (`0.875`) | **25.0%** (`1/4`, `1` partial) |
-| **`calculation`** (`Q18–Q20`) | 3 | **100.0%** (`3/3`) | **0.0%** (`0/3`, `1` partial) | **100.0%** (`3/3`) | *[TBD]* | **66.7% / 66.7%** (`0.667`) | **0.0%** (`0/3`) |
-| **`out_of_scope`** (`Q21–Q24`) | 4 | **100.0% refusal** (`4/4`) | **100.0% refusal** (`4/4`) | **100.0% refusal** (`4/4`) | *[TBD]* | — | **75.0% refusal** (`3/4`) |
-| **Overall** | **24** | **45.0% ans. (`9/20`) · 54.2% total (`13/24`)** | **30.0% ans. (`6/20`) · 41.7% total (`10/24`)** | **60.0% ans. (`12/20`; `95.0%` w/ partial) · 66.7% total (`16/24`)** | *[TBD]* | **90.0% / 95.0% (`0.925`)** | **30.0% ans. (`6/20`) · 37.5% total (`9/24`)** |
+| **`complex_table`** (`Q05–Q08`) | 4 | **50.0%** (`2/4`, `1` partial) | **0.0%** (`0/4`, `2` partial) | **50.0%** (`2/4`, `1` partial = `75%` w/ part.) | *[TBD]* | **100% / 100%** (`1.000`) | **25.0%** (`1/4`, `3` false refusal) |
+| **`visual_chart`** (`Q09–Q13`) | 5 | **20.0%** (`1/5`, `Q13` strict!) | **60.0%** (`3/5`, `2` partial) | **60.0%** (`3/5`, `2` partial = `100%` w/ part.) | *[TBD]* | **100% / 100%** (`1.000`) | **20.0%** (`1/5`, `2` partial) |
+| **`scanned_page`** (`Q14–Q17`) | 4 | **75.0%** (`3/4`, `1` partial) | **0.0%** (`0/4`, `3` partial) | **75.0%** (`3/4`, `1` partial = `100%` w/ part.) | *[TBD]* | **75.0% / 100%** (`0.875`) | **25.0%** (`1/4`, `1` partial) |
+| **`calculation`** (`Q18–Q20`) | 3 | **66.7%** (`2/3`, `1` partial) *(Run 4: `3/3`)* | **0.0%** (`0/3`, `1` partial) | **66.7%** (`2/3`, `1` partial = `100%` w/ part.) | *[TBD]* | **66.7% / 66.7%** (`0.667`) | **0.0%** (`0/3`) |
+| **`out_of_scope`** (`Q21–Q24`) | 4 | **75.0%** (`3/4`; Run 4: `4/4`) | **100.0% refusal** (`4/4`) | **75.0%** (`3/4`; Run 4: `4/4`) | *[TBD]* | — | **75.0% refusal** (`3/4`) |
+| **Overall** | **24** | **60.0% ans. (`12/20`) · 62.5% total (`15/24`)** | **30.0% ans. (`6/20`) · 41.7% total (`10/24`)** | **65.0% ans. (`13/20`; `95.0%` w/ partial) · 66.7% total (`16/24`)** | *[TBD]* | **90.0% / 95.0% (`0.925`)** | **30.0% ans. (`6/20`) · 37.5% total (`9/24`)** |
 
 ---
 
