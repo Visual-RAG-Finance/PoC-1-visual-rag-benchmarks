@@ -12,6 +12,7 @@ title: "Run <suite> <case IDs>"
 - Single page or multiple pages
 - Retrieval depth (`--top-k`, default 3; capstone requires 5)
 - Answer mode (`--answer-mode auto`, `text`, or `image`; image comparator uses full pages)
+- Explicit image context (`--image-num-ctx`, default 8192; pass the same value to the checker)
 - Python, Ollama, and required model tags
 - Local input pack and directory
 - Number of runs, with one as the default
