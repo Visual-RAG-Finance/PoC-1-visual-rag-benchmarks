@@ -16,6 +16,7 @@ PAGE_RETRIEVAL_RUNNER = ROOT / "src" / "retrieval" / "page_retrieval.py"
 
 SUITES = {"pilot": "pilot.json", "regression": "regression.json"}
 OCR_SHA256 = "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2"
+OLLAMA_CHAT_URL = "http://127.0.0.1:11434/api/chat"
 
 
 def sha256(path: Path) -> str:

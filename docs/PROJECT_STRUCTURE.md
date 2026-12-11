@@ -23,19 +23,34 @@ PoC-1-visual-rag-benchmarks/
 │   ├── __init__.py
 │   ├── core/
 │   │   ├── __init__.py
-│   │   └── config.py                    # Canonical repo paths, suite map, OCR SHA-256, sha256()
-│   ├── indexing/                        # Offline PDF prep, crops, tilted scan & Docling extraction
+│   │   ├── config.py                    # Canonical repo paths, suite map, OCR SHA-256, Ollama URL, sha256()
+│   │   ├── ollama.py                    # Local Ollama /api/chat HTTP client & payload builder
+│   │   └── telemetry.py                 # GPU VRAM & process RAM polling / HardwareTracker
+│   ├── indexing/                        # PDF indexing, OCR, crops, tilted scan & Docling extraction
 │   │   ├── __init__.py
+│   │   ├── ocr.py                       # Text compaction, OCR readability & unclipped OCR
+│   │   ├── pdf_index.py                 # Dynamic PDF discovery, profiling & SQLite FTS5 build
+│   │   ├── extractors.py                # DoclingPageExtractor & PIL whitespace-trimmed crops
 │   │   ├── prepare_case.py              # Render page PNG + table/chart crop from a case JSON
 │   │   ├── make_tilted_scan.py          # Generate synthetic tilted image-only scan PDF
 │   │   └── extract_docling.py           # Extract digital PDF pages to Markdown via Docling TableFormer
-│   ├── retrieval/                       # Full-PDF indexing, search, routing & citation verification
+│   ├── retrieval/                       # Full-PDF indexing, search, routing & evidence selection
 │   │   ├── __init__.py
-│   │   └── page_retrieval.py            # PyMuPDF/Tesseract FTS5 BM25 + Ollama text/VLM routing
-│   └── evaluation/                      # Benchmark entrypoints & holdout evaluation
+│   │   ├── fts_retriever.py             # Dynamic FTS5 BM25 retrieval & out-of-scope gate
+│   │   ├── router.py                    # Two-sided text-vs-visual & intent classification
+│   │   ├── evidence.py                  # Prepare text/Docling evidence & visual PNG crops
+│   │   └── page_retrieval.py            # Standalone pilot/regression runner (FTS5 BM25 + OCR)
+│   ├── qa/                              # Grounded QA, AST calculator & citation verification
+│   │   ├── __init__.py
+│   │   ├── citations.py                 # Metadata-only citation verification & prompt formatting
+│   │   ├── calculator.py                # Safe AST arithmetic evaluator & value formatting
+│   │   ├── text_qa.py                   # Text QA, 2-step calculation & extremum comparator
+│   │   └── visual_qa.py                 # Visual-crop VLM QA & citation verification
+│   └── evaluation/                      # Benchmark entrypoints, metrics & holdout evaluation
 │       ├── __init__.py
 │       ├── benchmark.py                 # Clean-checkout, checksum-verified runner writing to results/
 │       ├── capstone_benchmark.py        # 7-PDF (450p) / 24-question cross-story dual-route runner
+│       ├── metrics.py                   # Hit@k, MRR, refusal, latency & Markdown report rendering
 │       └── holdout_retest.py            # Legacy page-given retest runner (2 holdout cases)
 ├── data/
 │   ├── cases/                           # 8 single-case edge-case manifests (*-case.json)
@@ -52,17 +67,23 @@ PoC-1-visual-rag-benchmarks/
 │   └── regression/                      # (gitignored) Regression pack source-pdfs/ & tessdata/
 ├── docs/
 │   ├── HEM-AGENT-PROMPT.md              # Agent instructions for running reviewed-commit benchmarks
+│   ├── POC1_FIX_ALL_PLAN.md             # Master 4 GB VRAM-safe checklist to fix all remaining gaps
 │   ├── POC1_IMPROVEMENT_PLAN.md         # Self-contained upgrade plan for 450p Capstone Run 2
 │   ├── PROJECT_STRUCTURE.md             # This architecture & teammate contribution guide
 │   ├── visual-findings.md               # SCRUM-201 technical findings & production routing verdict
 │   └── reports/                         # Advisor-ready reports, story run & next-steps pack
 │       ├── ADVISOR_EXECUTIVE_REPORT.md  # Plain-English advisor verdict, scorecard & Q&A defense
 │       ├── NEXT_IMPROVEMENTS_ROADMAP.md # Prioritized next steps, Jira copy & Eraser sync
-│       └── STORY_RUN_JOURNEY.md         # Chronological Run 1 -> Run 2 -> Run 3 & 24-Q audit
+│       ├── RUN4_ZERO_BIAS_COMPARISON.md # Zero-bias Run 4 audit, Run 3->4 diff & U01-U07 proof
+│       └── STORY_RUN_JOURNEY.md         # Chronological Run 1 -> Run 4 & 24-Q audit
 ├── results/
 │   └── .gitkeep                         # Benchmark run folders written here (outputs gitignored)
 └── tests/
-    ├── test_capstone_benchmark.py       # Unit tests for 450p capstone runner, metrics & gating
+    ├── test_capstone_benchmark.py       # Anti-leakage guardrail, CLI & e2e smoke test
+    ├── test_evaluation_metrics.py       # Unit tests for Hit@k, MRR, refusal, telemetry & reports
+    ├── test_indexing.py                 # Unit tests for PDF discovery, profiling, OCR & PIL crops
+    ├── test_qa.py                       # Unit tests for citations, AST math, text/VLM QA
+    ├── test_retrieval_router.py         # Unit tests for FTS5 retrieval, OOS gate & routing
     ├── test_visual_docling_extract.py   # Unit tests for Docling extraction script
     ├── test_visual_holdout_retest.py    # Unit tests for holdout scan retry & verification logic
     └── test_visual_page_retrieval.py    # Unit tests for citations, FTS5 ranking, scan units & paths

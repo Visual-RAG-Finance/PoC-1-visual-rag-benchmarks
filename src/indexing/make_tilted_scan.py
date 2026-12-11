@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pymupdf
 
+from src.core.config import sha256
+
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
@@ -18,9 +20,8 @@ def main() -> None:
     clean_path = case_path.parent / original["case_file"]
     clean = json.loads(clean_path.read_text(encoding="utf-8"))
     clean_pdf = clean_path.parent / clean["source_file"]
-    with clean_pdf.open("rb") as source:
-        if hashlib.file_digest(source, "sha256").hexdigest() != clean["source_sha256"]:
-            raise SystemExit(f"Source PDF checksum does not match the case: {clean_pdf}")
+    if sha256(clean_pdf) != clean["source_sha256"]:
+        raise SystemExit(f"Source PDF checksum does not match the case: {clean_pdf}")
 
     degrees = original["rotation_degrees_clockwise"]
     scale = clean["render_dpi"] / 72

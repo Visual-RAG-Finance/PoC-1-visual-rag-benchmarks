@@ -1,11 +1,12 @@
 """Render the source pages and evidence crops for a visual reading test case."""
 
 import argparse
-import hashlib
 import json
 from pathlib import Path
 
 import pymupdf
+
+from src.core.config import sha256
 
 
 def main() -> None:
@@ -16,9 +17,7 @@ def main() -> None:
     case = json.loads(case_path.read_text(encoding="utf-8"))
     source_path = case_path.parent / case["source_file"]
 
-    with source_path.open("rb") as source:
-        source_sha256 = hashlib.file_digest(source, "sha256").hexdigest()
-    if source_sha256 != case["source_sha256"]:
+    if sha256(source_path) != case["source_sha256"]:
         raise SystemExit(f"Source PDF checksum does not match the case: {source_path}")
 
     output = case_path.parent / "storage" / case["id"]

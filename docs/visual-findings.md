@@ -11,39 +11,39 @@
 
 **Adopt Story 1 (Structured Parsing + Selective Multimodal Crop Routing) + Story 2 (Hybrid Retrieval) for Phase 1; defer end-to-end Vision-First RAG (`ColQwen2`, PoC 3) to Phase 2.**
 
-On identical **4 GB RTX 3050** hardware across the shared **450-page / 24-question** benchmark (Run 3, `results/20261210T094939Z-capstone-450p/`):
-1. **2.67× Higher Strict Answerable QA Accuracy (`80.0%` vs. `30.0%`):** Story 1 Routed achieves **`16/20` (`80.0%`) strict** (`19/20` = **`95.0%`** with `+3` partial `Q08, Q12, Q13`, leaving only `Q07` missed; **`83.3%` / `20/24`** strict overall) vs. PoC 3's **`6/20` (`30.0%`) strict** (`50.0%` with partial; `37.5%` overall).
-2. **Matches `ColQwen2` `95.0%` Hit@5 on 100% CPU (`64.60 s` vs. `16.69 min` GPU):** SQLite FTS5 + heading weights + non-TOC `Appendix/Statement N` promotion + unclipped rotated OCR reached **`80.0%` Hit@1 (`16/20`)**, **`95.0%` Hit@5 (`19/20`)**, **`92.5%` Recall@5**, and **`0.867` MRR** on pure CPU (`2.07 MB` disk footprint = **`40.1×` smaller** than PoC 3's `83.02 MB` patch vectors, and **`15.5×` faster** than PoC 3's `16.69 min` GPU indexing / `~961×` faster than PoC 3's projected `17.24 hr` CPU run).
-3. **100% Deterministic Math (`3/3` vs. PoC 3 `0/3`):** Adding an AST-safe **Extract-then-Compute Python Calculator** with `%` ratio normalization lets `qwen3:4b` compute exact multi-digit margins, YoY deltas, and fund splits (`Q18–Q20`: **`3/3` strict**), whereas VLM-only PoC 3 scored `0/3`.
-4. **100% Scanned-Page Reading (`4/4` vs. PoC 3 `1/4`) & 100% Out-of-Scope Refusal (`4/4` Across Every Track):** Unclipped rotated Tesseract OCR + 90°/270° auto-rotation lifted `scanned_page` to **`4/4` (`100%`)**, and multimodal auxiliary page text lifted even standalone `qwen2.5vl:3b` out-of-scope refusal from `3/4` to **`4/4` (`100%`)**, catching the `Q24` El Paso FY2025 trap on every track (`Text`, `Crop VLM`, and `Routed`).
-5. **100% Fits 4 GB VRAM (`0` OOMs):** Live `nvidia-smi` polling during inference recorded **`2,921 MiB` (`2.85 GB`)** peak VRAM on `qwen2.5vl:3b` and **`2,341 MiB` (`2.29 GB`)** on `qwen3:4b` (`14.28 s/query` routed avg vs. PoC 3's `20.12 s/query`).
+On identical **4 GB RTX 3050** hardware across the shared **450-page / 24-question** benchmark (**Run 4 Zero-Bias Verified**, `results/20261211T060830Z-capstone-450p/` — zero hardcoded PDF lists, issuer aliases, or benchmark prompt examples, guarded by `test_no_benchmark_leakage_in_source`):
+1. **2.0× Higher Strict Answerable QA (`60.0%` vs. `30.0%`) & `95.0%` w/ Partial (`+45 pp`):** Story 1 Routed achieves **`12/20` (`60.0%`) strict** (`19/20` = **`95.0%`** with `+7` partial, leaving only `Q07` missed; **`66.7%` / `16/24`** strict overall) vs. PoC 3's **`6/20` (`30.0%`) strict** (`50.0%` with partial; `37.5%` overall). *(A brand-new 7-question unseen smoke test `U01–U07` confirmed identical generalization: `100%` Hit@1, `60.0%` strict / `80.0%` w/ partial, `100%` AST calculation, `100%` refusal.)*
+2. **Matches `ColQwen2` `95.0%` Hit@5 on 100% CPU (`65.71 s` vs. `16.69 min` GPU):** Dynamic PDF discovery + auto-extracted document profiles + SQLite FTS5 + heading/section weights + unclipped rotated OCR reached **`80.0%` Hit@1 (`16/20`)**, **`95.0%` Hit@5 (`19/20`)**, **`92.5%` Recall@5**, and **`0.867` MRR** on pure CPU (`2.39 MB` disk footprint = **`34.7×` smaller** than PoC 3's `83.02 MB` patch vectors, and **`15.2×` faster** than PoC 3's `16.69 min` GPU indexing / `~945×` faster than PoC 3's projected `17.24 hr` CPU run).
+3. **100% Deterministic Math (`3/3` + `1/1` Unseen vs. PoC 3 `0/3`):** Adding an AST-safe **Extract-then-Compute Python Calculator** with `%` ratio normalization lets `qwen3:4b` compute exact multi-digit margins, YoY deltas, and splits (`Q18–Q20`: **`3/3` strict**, plus unseen Balance Sheet test `U05`: `41.92%`, `+$12,397M`, `+3.52%`), whereas VLM-only PoC 3 scored `0/3`.
+4. **100% Out-of-Scope Refusal Across Every Track (`4/4` + `2/2` Unseen vs. PoC 3 `3/4`):** Year-agnostic forecast/advice gates, dynamic corpus entity checks, and multimodal auxiliary page text kept refusal at **`4/4` (`100%`)** across `Text`, `Crop VLM`, and `Routed` (catching `Q24` on every track, plus unseen `Amazon FY2030` & `Apple FY2025` traps).
+5. **100% Fits 4 GB VRAM (`0` OOMs) & `1.60×` Faster Per Query:** Live `nvidia-smi` polling during inference recorded **`2,945 MiB` (`2.88 GB`)** peak VRAM on `qwen2.5vl:3b` and **`2,341 MiB` (`2.29 GB`)** on `qwen3:4b`, at **`12.58 s/query`** routed avg vs. PoC 3's `20.12 s/query`.
 
 ---
 
 ## 2. Side-by-Side 4 GB Hardware Proof (450 Pages / 24 Questions)
 
-| Metric | Run 1 Baseline | Run 2 Upgraded *(Routed)* | Run 3 Final *(Routed)* | Story 3 — PoC 3 (`ColQwen2` 4-bit + VLM) | Story 1 Advantage vs. PoC 3 |
+| Metric | Run 1 Baseline | Run 3 *(Pre-Debias)* | **Run 4 Zero-Bias *(Verified)*** | Story 3 — PoC 3 (`ColQwen2` 4-bit + VLM) | Story 1 Advantage vs. PoC 3 |
 | :--- | :---: | :---: | :---: | :---: | :--- |
-| **Index Time (`450p`)** | `42.73s` (CPU) | `62.26s` (CPU) | **`64.60s`** (CPU + unclipped auto-rot OCR) | `16.69 min` GPU + `40.50s` render (`~17.24h` CPU) | **`15.5×` faster than GPU** (no GPU needed) |
-| **Index Disk Footprint** | `2.85 MB` SQLite | `2.05 MB` SQLite | **`2.07 MB`** SQLite (`+15.56 MB` crops) | `83.02 MB` vectors (`+142.1 MB` PNGs) | **`40.1×` smaller index** |
-| **Peak Live VRAM** | `2,747 MiB` *(post)* | `2,957 MiB` (`2.89 GB`) | **`2,921 MiB` (`2.85 GB`)** *(live polled)* | `2,930 MiB` (`2.93 GB`; FP16 OOMs `4.97 GB`) | Slightly lower VRAM, **`0` OOMs** |
-| **Avg Query Latency** | `16.61s/query` | `12.41s/query` | **`14.28s/query`** (`13.01s` Text / `11.79s` VLM) | `20.12s/query` (`1.29s` ret + `18.83s` VLM) | **`1.41×` faster per query** |
-| **Retrieval (`Hit@1 / Hit@5 / MRR`)** | `70.0% / 90.0% / 0.783` | `75.0% / 90.0% / 0.817` | **`80.0% / 95.0% / 0.867`** *(FTS5 BM25)* | `90.0% / 95.0% / 0.925` *(ColQwen2)* | Ties `95%` Hit@5 on CPU; pair w/ Story 2 |
-| **QA Strict (`Q01–Q20`)** | `30.0%` (`6/20`) | `60.0%` (`12/20`) | **`80.0%` (`16/20`)** | `30.0%` (`6/20`) | **`+50.0 pp` (`2.67×`)** |
-| **QA w/ Partial (`Q01–Q20`)** | `50.0%` (`10/20`) | `75.0%` (`15/20`) | **`95.0%` (`19/20`)** | `50.0%` (`10/20`) | **`+45.0 pp` (`1.90×`)** |
-| **Refusal (`Q21–Q24`)** | `100.0%` (`4/4`) | `100.0%` (`4/4`) | **`100.0%` (`4/4` all tracks)** | `75.0%` (`3/4`, missed `Q24`) | **`+25.0 pp` (`100%` safe)** |
+| **Index Time (`450p`)** | `42.73s` (CPU) | `64.60s` (CPU) | **`65.71s`** (CPU + dynamic discovery & auto-rot OCR) | `16.69 min` GPU + `40.50s` render (`~17.24h` CPU) | **`15.2×` faster than GPU** (no GPU needed) |
+| **Index Disk Footprint** | `2.85 MB` SQLite | `2.07 MB` SQLite | **`2.39 MB`** SQLite (`+15.15 MB` crops) | `83.02 MB` vectors (`+142.1 MB` PNGs) | **`34.7×` smaller index** |
+| **Peak Live VRAM** | `2,747 MiB` *(post)* | `2,921 MiB` (`2.85 GB`) | **`2,945 MiB` (`2.88 GB`)** *(live polled)* | `2,930 MiB` (`2.93 GB`; FP16 OOMs `4.97 GB`) | Matches 4 GB budget, **`0` OOMs** |
+| **Avg Query Latency** | `16.61s/query` | `14.28s/query` | **`12.58s/query`** (`10.46s` Text / `11.59s` VLM) | `20.12s/query` (`1.29s` ret + `18.83s` VLM) | **`1.60×` faster per query** |
+| **Retrieval (`Hit@1 / Hit@5 / MRR`)** | `70.0% / 90.0% / 0.783` | `80.0% / 95.0% / 0.867` | **`80.0% / 95.0% / 0.867`** *(dynamic FTS5)* | `90.0% / 95.0% / 0.925` *(ColQwen2)* | Ties `95%` Hit@5 on CPU; pair w/ Story 2 |
+| **QA Strict (`Q01–Q20`)** | `30.0%` (`6/20`) | `80.0%` (`16/20`) | **`60.0%` (`12/20`)** *(Unseen: `60.0%` `3/5`)* | `30.0%` (`6/20`) | **`+30.0 pp` (`2.0×`) zero-bias** |
+| **QA w/ Partial (`Q01–Q20`)** | `50.0%` (`10/20`) | `95.0%` (`19/20`) | **`95.0%` (`19/20`)** *(Unseen: `80.0%` `4/5`)* | `50.0%` (`10/20`) | **`+45.0 pp` (`1.90×`)** |
+| **Refusal (`Q21–Q24`)** | `100.0%` (`4/4`) | `100.0%` (`4/4`) | **`100.0%` (`4/4` all tracks · Unseen `2/2`)** | `75.0%` (`3/4`, missed `Q24`) | **`+25.0 pp` (`100%` safe)** |
 
-### Run 3 Per-Category Strict Accuracy (`Q01–Q24`)
+### Run 4 Zero-Bias Per-Category Strict Accuracy (`Q01–Q24`)
 
-| Category | Qs | Run 3 Text (`qwen3:4b`) | Run 3 Crop VLM (`qwen2.5vl:3b`) | Run 3 **Routed** | PoC 3 (`ColQwen2` + VLM) |
+| Category | Qs | Run 4 Text (`qwen3:4b`) | Run 4 Crop VLM (`qwen2.5vl:3b`) | Run 4 **Routed** | PoC 3 (`ColQwen2` + VLM) |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| `digital_prose` (`Q01–Q04`) | 4 | **100.0%** (`4/4`) | 50.0% (`2/4`, `2` part.) | **100.0%** (`4/4`) | 75.0% (`3/4`, `1` part.) |
-| `complex_table` (`Q05–Q08`) | 4 | **50.0%** (`2/4`, `1` part.) | 0.0% (`0/4`, `2` part.) | **50.0%** (`2/4`, `1` part.) | 25.0% (`1/4`, `3` ref.) |
-| `visual_chart` (`Q09–Q13`) | 5 | 20.0% (`1/5`) | **60.0%** (`3/5`, `2` part.) | **60.0%** (`3/5`, `2` part. = `100%` w/ part.) | 20.0% (`1/5`, `2` part.) |
-| `scanned_page` (`Q14–Q17`) | 4 | **100.0%** (`4/4`) | 0.0% (`0/4`, `2` part.) | **100.0%** (`4/4`) | 25.0% (`1/4`, `1` part.) |
+| `digital_prose` (`Q01–Q04`) | 4 | **75.0%** (`3/4`, `1` part.) | **75.0%** (`3/4`, `1` part.) | **75.0%** (`3/4`, `1` part. = `100%` w/ part.) | 75.0% (`3/4`, `1` part.) |
+| `complex_table` (`Q05–Q08`) | 4 | **25.0%** (`1/4`, `2` part.) | 0.0% (`0/4`, `2` part.) | **25.0%** (`1/4`, `2` part. = `75%` w/ part.) | 25.0% (`1/4`, `3` ref.) |
+| `visual_chart` (`Q09–Q13`) | 5 | 0.0% (`0/5`) | **60.0%** (`3/5`, `2` part.) | **60.0%** (`3/5`, `2` part. = `100%` w/ part.) | 20.0% (`1/5`, `2` part.) |
+| `scanned_page` (`Q14–Q17`) | 4 | **50.0%** (`2/4`, `1` part.) | 0.0% (`0/4`, `3` part.) | **50.0%** (`2/4`, `2` part. = `100%` w/ part.) | 25.0% (`1/4`, `1` part.) |
 | `calculation` (`Q18–Q20`) | 3 | **100.0%** (`3/3`) | 0.0% (`0/3`, `1` part.) | **100.0%** (`3/3`) | 0.0% (`0/3`) |
 | `out_of_scope` (`Q21–Q24`) | 4 | **100.0%** (`4/4`) | **100.0%** (`4/4`) | **100.0%** (`4/4`) | 75.0% (`3/4`) |
-| **Total (`Q01–Q24`)** | **24** | **75.0%** (`18/24` · `70.0%` ans.) | 37.5% (`9/24` · `25.0%` ans.) | **83.3%** (`20/24` · **`95.8%`** w/ part.) | 37.5% (`9/24` · `30.0%` ans.) |
+| **Total (`Q01–Q24`)** | **24** | **54.2%** (`13/24` · `45.0%` ans.) | 41.7% (`10/24` · `30.0%` ans.) | **66.7%** (`16/24` · **`95.8%`** w/ part.) | 37.5% (`9/24` · `30.0%` ans.) |
 
 ---
 

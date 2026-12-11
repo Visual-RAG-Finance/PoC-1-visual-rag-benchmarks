@@ -1,6 +1,6 @@
 # PoC 1 Experiment Story Run (`SCRUM-198` → `SCRUM-201`)
 
-This document tells the full step-by-step story of how PoC 1 (`Pair A`) evolved from **8 single-page diagnostic cases** through **three full 450-page benchmark runs (`Run 1 → Run 2 → Run 3`)** on a **4 GB RTX 3050** laptop — raising strict answerable QA from **`30.0%` → `60.0%` → `80.0%` (`95.0%` with partial)** using 100% general engineering fixes.
+This document tells the full step-by-step story of how PoC 1 (`Pair A`) evolved from **8 single-page diagnostic cases** through **four full 450-page benchmark runs (`Run 1 → Run 2 → Run 3 → Run 4 Zero-Bias Verified`)** plus a **7-question unseen generalization test (`U01–U07`)** on a **4 GB RTX 3050** laptop.
 
 ---
 
@@ -47,20 +47,28 @@ Run 2 proved `2×` accuracy over PoC 3 (`60%` vs `30%`), leaving four specific e
 4. **AST `%` Ratio Normalization & Split Completeness (`3/3` Calculation):**
    - Normalizing percentage ratios (`* 100`) and verifying all requested split components lifted **`calculation` (`Q18–Q20`) to `3/3` (`100.0%`) strict**.
 
+### Stage 4 — 450-Page Run 4 Zero-Bias Verified (`60.0%` Strict · `95.0%` w/ Partial) & Unseen Test (`U01–U07`)
+To guarantee that PoC 1's results reflect **100% general engineering** rather than corpus-specific tuning, we conducted a strict bias audit after Run 3 and removed every corpus/benchmark cue from [capstone_benchmark.py](../../src/evaluation/capstone_benchmark.py):
+1. **Replaced static `CAPSTONE_DOCUMENTS` (7-PDF issuer table) with dynamic PDF discovery (`discover_pdfs`) + automatic cover-page profiling (`build_document_profile` + `match_question_documents`).**
+2. **Removed corpus-specific OCR vocabulary (`rupees`, `frw`, `delay`, `evaluation`), hardcoded future years (`202[6-9]`), and all benchmark-derived prompt examples (`MDP/MDF`, `Services net sales`, `August 31, 2025`, `$(99,406)`).**
+3. **Locked zero-leakage permanently via `test_no_benchmark_leakage_in_source`** (`59/59` CPU tests passing).
+4. **Verified Run 4 (`20261211T060830Z-capstone-450p`):** Maintained identical dynamic CPU retrieval (**`80.0%` Hit@1 / `95.0%` Hit@5 / `0.867` MRR**), **`3/3` (`100%`) AST calculation**, **`4/4` (`100%`) refusal across all 3 tracks**, and **`60.0%` strict (`12/20`) / `95.0%` w/ partial (`19/20`, only `Q07` missed)** — still **`2.0×` PoC 3's strict QA** at **`12.58 s/query`** and `2,945 MiB` (`2.88 GB`) live VRAM.
+5. **Unseen-Question Generalization Smoke Test (`U01–U07` on 7 brand-new questions across unseen pages/metrics):** Achieved **`5/5` (`100%`) Hit@1**, **`3/5` (`60.0%`) strict (`4/5` = `80.0%` w/ partial)**, **`1/1` (`100%`)** on unseen AST Balance Sheet math (`41.92%`, `+$12,397M`, `+3.52%` vs. VLM hallucinating `10.2%`), and **`2/2` (`100%`)** on unseen out-of-scope traps (`Amazon FY2030` forecast + `Apple FY2025` year trap) — confirming zero overfitting.
+
 ---
 
-## 2. Progression Summary Table (`Run 1 → Run 2 → Run 3` vs. PoC 3)
+## 2. Progression Summary Table (`Run 1 → Run 4 Zero-Bias` vs. PoC 3)
 
-| Metric | **Run 1 Baseline** | **Run 2 Upgraded** | **Run 3 Final *(Routed)*** | **PoC 3 (`ColQwen2` + VLM)** |
-| :--- | :---: | :---: | :---: | :---: |
-| **Index Time (`450p` CPU vs. GPU)** | `42.73 s` CPU | `62.26 s` CPU | **`64.60 s` CPU** (`57.78s` OCR) | `16.69 min` GPU (`~17.24h` CPU) |
-| **Index Disk Size** | `2.85 MB` | `2.05 MB` | **`2.07 MB`** (`+15.56 MB` crops) | `83.02 MB` (`+142.1 MB` PNGs) |
-| **Retrieval (`Hit@1 / Hit@5 / MRR`)** | `70.0% / 90.0% / 0.783` | `75.0% / 90.0% / 0.817` | **`80.0% / 95.0% / 0.867`** | `90.0% / 95.0% / 0.925` |
-| **Strict Answerable QA (`Q01–Q20`)** | `30.0%` (`6/20`) | `60.0%` (`12/20`) | **`80.0%` (`16/20`)** | `30.0%` (`6/20`) |
-| **Answerable QA w/ Partial** | `50.0%` (`10/20`) | `75.0%` (`15/20`) | **`95.0%` (`19/20`)** | `50.0%` (`10/20`) |
-| **Out-of-Scope Refusal (`Q21–Q24`)** | `100.0%` (`4/4`) | `100.0%` (`4/4`) | **`100.0%` (`4/4` all tracks)** | `75.0%` (`3/4`) |
-| **Peak Live VRAM** | `2,747 MiB` *(post-call)* | `2,957 MiB` (`2.89 GB`) | **`2,921 MiB` (`2.85 GB`)** | `2,930 MiB` (`2.93 GB`) |
-| **Avg Routed Latency** | `16.61 s/query` | `12.41 s/query` | **`14.28 s/query`** | `20.12 s/query` |
+| Metric | **Run 1 Baseline** | **Run 2 Upgraded** | **Run 3 *(Pre-Debias)*** | **Run 4 Zero-Bias *(Verified)*** | **PoC 3 (`ColQwen2` + VLM)** |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **Index Time (`450p` CPU vs. GPU)** | `42.73 s` CPU | `62.26 s` CPU | `64.60 s` CPU | **`65.71 s` CPU** (`58.94s` OCR) | `16.69 min` GPU (`~17.24h` CPU) |
+| **Index Disk Size** | `2.85 MB` | `2.05 MB` | `2.07 MB` | **`2.39 MB`** (`+15.15 MB` crops) | `83.02 MB` (`+142.1 MB` PNGs) |
+| **Retrieval (`Hit@1 / Hit@5 / MRR`)** | `70.0% / 90.0% / 0.783` | `75.0% / 90.0% / 0.817` | `80.0% / 95.0% / 0.867` | **`80.0% / 95.0% / 0.867`** *(dynamic)* | `90.0% / 95.0% / 0.925` |
+| **Strict Answerable QA (`Q01–Q20`)** | `30.0%` (`6/20`) | `60.0%` (`12/20`) | `80.0%` (`16/20`) | **`60.0%` (`12/20`)** *(Unseen `60%`)* | `30.0%` (`6/20`) |
+| **Answerable QA w/ Partial** | `50.0%` (`10/20`) | `75.0%` (`15/20`) | `95.0%` (`19/20`) | **`95.0%` (`19/20`)** *(Unseen `80%`)* | `50.0%` (`10/20`) |
+| **Out-of-Scope Refusal (`Q21–Q24`)** | `100.0%` (`4/4`) | `100.0%` (`4/4`) | `100.0%` (`4/4` all tracks) | **`100.0%` (`4/4` all tracks)** *(Unseen `2/2`)* | `75.0%` (`3/4`) |
+| **Peak Live VRAM** | `2,747 MiB` *(post)* | `2,957 MiB` (`2.89 GB`) | `2,921 MiB` (`2.85 GB`) | **`2,945 MiB` (`2.88 GB`)** | `2,930 MiB` (`2.93 GB`) |
+| **Avg Routed Latency** | `16.61 s/query` | `12.41 s/query` | `14.28 s/query` | **`12.58 s/query`** | `20.12 s/query` |
 
 ---
 

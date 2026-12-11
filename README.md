@@ -12,16 +12,31 @@ For teammates and AI agents: start with [AGENTS.md](AGENTS.md) (shared context, 
 ├── pyproject.toml                   # Project metadata, ruff & pytest config
 ├── run_benchmark.py                 # Root CLI shim -> src.evaluation.benchmark
 ├── src/
-│   ├── core/                        # Shared configuration & checksum helpers
-│   │   └── config.py                # Repo paths, suite definitions, OCR SHA-256
-│   ├── indexing/                    # Case preparation, scan generation & Docling extraction
+│   ├── core/                        # Shared configuration, Ollama client & telemetry
+│   │   ├── config.py                # Repo paths, suite definitions, OCR SHA-256, Ollama URL
+│   │   ├── ollama.py                # Local Ollama /api/chat client & payload builder
+│   │   └── telemetry.py             # GPU VRAM & process RAM polling / HardwareTracker
+│   ├── indexing/                    # PDF discovery, OCR, Docling & case preparation
+│   │   ├── ocr.py                   # Text compaction, OCR readability & unclipped OCR
+│   │   ├── pdf_index.py             # Dynamic PDF discovery, profiling & SQLite FTS5 build
+│   │   ├── extractors.py            # DoclingPageExtractor & PIL whitespace-trimmed crops
 │   │   ├── prepare_case.py          # Render source PDF pages & evidence crops
 │   │   ├── make_tilted_scan.py      # Build controlled tilted scan fixture
 │   │   └── extract_docling.py       # Digital PDF extraction via Docling TableFormer
-│   ├── retrieval/                   # Full-PDF retrieval, OCR fallback & citation checks
-│   │   └── page_retrieval.py        # PyMuPDF/Tesseract FTS5 BM25 + Ollama text/VLM routing
-│   └── evaluation/                  # Reviewed-commit runner & legacy holdout retest
+│   ├── retrieval/                   # Full-PDF retrieval, routing & evidence preparation
+│   │   ├── fts_retriever.py         # Dynamic FTS5 BM25 retrieval & out-of-scope gate
+│   │   ├── router.py                # Two-sided text-vs-visual & intent classification
+│   │   ├── evidence.py              # Prepare text/Docling evidence & visual PNG crops
+│   │   └── page_retrieval.py        # Standalone pilot/regression runner
+│   ├── qa/                          # Grounded QA, AST calculator & citation checks
+│   │   ├── citations.py             # Metadata-only citation verification & prompt formatting
+│   │   ├── calculator.py            # Safe AST arithmetic evaluator & value formatting
+│   │   ├── text_qa.py               # Text QA, 2-step calculation & extremum comparator
+│   │   └── visual_qa.py             # Visual-crop VLM QA & citation verification
+│   └── evaluation/                  # Benchmark runners, metrics & legacy holdout retest
 │       ├── benchmark.py             # Clean-checkout suite runner writing to results/
+│       ├── capstone_benchmark.py    # 450-page dual-route cross-story runner
+│       ├── metrics.py               # Hit@k, MRR, refusal, latency & Markdown report
 │       └── holdout_retest.py        # Legacy page-given retest runner
 ├── data/
 │   ├── cases/                       # 8 single-case edge-case manifests (*-case.json)
