@@ -177,6 +177,21 @@ git status -s
 
 ## Run requests and evidence checks
 
+### Shared capstone suite
+
+| Path | Responsibility |
+| --- | --- |
+| `data/suites/capstone.json` | Seven shared PDF hashes, expected 450-page total, and 24 question texts; no reference answers or target pages. |
+| `data/questions.json` | Exposed shared review key. Offline scoring only; never used by model/retrieval execution. |
+| `data/capstone/` | Ignored runtime pack with `pdfs/` and original `tessdata/eng.traineddata`. |
+| `docs/CAPSTONE_RUN.md` | Preparation, exact mode commands, measurement boundaries, scoring rubric, and pending checks. |
+| `src/evaluation/capstone_score.py` | Offline retrieval metrics and blank human QA ledger. |
+| `tests/test_capstone.py`, `tests/test_capstone_score.py` | Shared suite isolation, ranks, page-set input/citations, checker compatibility, and scoring denominators. |
+
+`SUITES` registers `capstone`. Runner/checker accept `--top-k` (default 3) and `--answer-mode` (default `auto`) without changing pilot/regression defaults. Capstone requires `--top-k 5 --multiple-pages`. Forced text/image comparators supply identical first-three page selections. Explicit image mode uses ordered 160 DPI full-page images; existing automatic scan retries retain their own behavior. The index record logs run mode, and index page counts are checked before answering.
+
+The checker has no legacy manifest fallback for capstone. It verifies the recorded depth/mode and 450-page total, and requires raw model refusals for forced modes with retrieved evidence. Existing pilot/regression evidence remains readable with default depth/mode when those fields are absent.
+
 Use [RUN_WORKFLOW.md](RUN_WORKFLOW.md) to continue a run. Each run issue records the agreed options, and the [Benchmark run template](../.github/ISSUE_TEMPLATE/benchmark-run.md) supplies the request fields.
 
 The module `src/evaluation/check_evidence.py` reads the submitted run folder and approved Git files. It checks the requested cases, document IDs, recorded hashes, modes, completion, and blocked calls. Run it with `python -m src.evaluation.check_evidence --help` for arguments. It leaves the evidence available for the reviewer to score.

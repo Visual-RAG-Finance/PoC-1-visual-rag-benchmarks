@@ -37,6 +37,8 @@ For teammates and AI agents: start with [AGENTS.md](AGENTS.md) (shared context, 
 
 ## Set up once
 
+For the separate seven-PDF / 450-page / Q01-Q24 comparison, use [the shared capstone run guide](docs/CAPSTONE_RUN.md). The `capstone` suite supports top-five retrieval and explicit text/full-page image comparators. Its runtime manifest excludes expected answers and target pages. Shared-corpus results remain pending; do not reuse the earlier 7/8 score in that table.
+
 1. Clone this repository and install Python 3.12 and Git.
 2. In a virtual environment, run `python -m pip install -r requirements-dev.txt`. Run `python -m pytest -q` to check the scripts without calling a model.
 3. Use the `source-pdfs/` and `tessdata/` folders from the full-PDF retrieval pack for `data/pilot/` and from the four-PDF regression pack for `data/regression/`. Keep those folders for future runs. Each manifest in `data/suites/` lists the exact PDFs and their SHA-256 checksums.
@@ -74,4 +76,4 @@ Set `main` to require an independent pull request approval if branch protection 
 - `python -m src.indexing.extract_docling data/cases/<case.json>` runs the digital PDF extraction check. Install `docling==2.156.0` for this optional path. Use `--artifacts-path` for a local Docling model cache.
 - `python -m src.evaluation.holdout_retest --manifest data/holdout/cases.json --input-dir data/holdout --output results/holdout.jsonl` runs the legacy page-given retest. Use the holdout pack’s `source-pdfs/` and `tessdata/` folders.
 
-The reviewed-commit runner covers the two full-PDF suites. The standalone extraction and page-given scripts can still be run directly.
+The reviewed-commit runner covers `pilot`, `regression`, and `capstone`. The standalone extraction and page-given scripts can still be run directly.

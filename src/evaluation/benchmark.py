@@ -35,7 +35,12 @@ def main() -> int:
     parser.add_argument("--case", help="Run one question against the entire suite corpus.")
     parser.add_argument("--multiple-pages", action="store_true")
     parser.add_argument("--retrieve-only", action="store_true")
+    parser.add_argument("--top-k", type=int, choices=range(1, 21), default=3)
+    parser.add_argument("--answer-mode", choices=("auto", "text", "image"), default="auto")
     args = parser.parse_args()
+
+    if args.suite == "capstone" and (args.top_k != 5 or not args.multiple_pages):
+        parser.error("Capstone requires --top-k 5 --multiple-pages.")
 
     if not re.fullmatch(r"[0-9a-f]{40}", args.commit) or git("rev-parse", "HEAD") != args.commit:
         parser.error("Check out the reviewed commit and pass its full SHA.")
@@ -77,6 +82,8 @@ def main() -> int:
         str(input_dir),
         "--output",
         str(results),
+        "--top-k", str(args.top_k),
+        "--answer-mode", args.answer_mode,
     ]
     if args.case is not None:
         command.extend(("--case", args.case))
@@ -90,6 +97,8 @@ def main() -> int:
         "case_ids": [args.case] if args.case is not None else case_ids,
         "retrieve_only": args.retrieve_only,
         "multiple_pages": args.multiple_pages,
+        "top_k": args.top_k,
+        "answer_mode": args.answer_mode,
         "started_utc": started.isoformat(),
         "environment": {
             "platform": platform.platform(),
