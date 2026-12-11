@@ -179,7 +179,7 @@ git status -s
 
 ### Shared capstone suite
 
-Reviewed outputs are in [CAPSTONE_SHARED_RESULTS.md](CAPSTONE_SHARED_RESULTS.md), `docs/evidence/capstone-case-scores.csv`, and `docs/evidence/capstone-review-summary.json`. They back Pair A's measured cells in `data/CAPSTONE_CROSS_STORY_COMPARISON.md` and keep source/run IDs, scoring judgments, context settings, resource scope, and excluded diagnostics explicit. They are offline reports, not runtime inputs. Pair B/C submitted results are preserved pending their own evidence/rubric alignment.
+Reviewed outputs are in [CAPSTONE_SHARED_RESULTS.md](CAPSTONE_SHARED_RESULTS.md), `docs/evidence/capstone-case-scores.csv`, and `docs/evidence/capstone-review-summary.json`. They back Pair A's measured cells in `data/CAPSTONE_CROSS_STORY_COMPARISON.md` and keep source/run IDs, scoring judgments, context settings, resource scope, and excluded diagnostics explicit. They are offline reports, not runtime inputs. [PAIR_B_RESULTS_REVIEW.md](PAIR_B_RESULTS_REVIEW.md), `docs/evidence/pair-b-page-metrics.csv`, and `docs/evidence/pair-b-review-summary.json` back Pair B's page-based retrieval cells from pinned external evidence, with run-code provenance qualified. Pair C's submitted results remain pending independent evidence/rubric alignment.
 
 | Path | Responsibility |
 | --- | --- |
