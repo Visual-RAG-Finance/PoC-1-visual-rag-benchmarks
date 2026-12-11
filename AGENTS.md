@@ -93,6 +93,8 @@ Run `--top-k 5 --multiple-pages` and explicitly record `--answer-mode text` or `
 
 Keep `data/capstone/` and scoring outputs under `results/` ignored. The offline `src.evaluation.capstone_score` command computes retrieval metrics and creates blank human QA judgments; it never grants correctness from runner status. Validate evidence with matching retrieval depth and answer mode. Model errors stop execution with partial evidence preserved.
 
+For the explicit image comparator, `--image-num-ctx` configures the Ollama context (default 8192). The operator-provided PR #14 server log identifies 9052 input tokens exceeding 8192; the proposed retry uses 16384 with the same pages, prompts, and 160 DPI images. Follow [the context retry guide](docs/IMAGE_CONTEXT_RETRY.md). Record and check the context in run metadata, index/query records, and request options. Preserve the blocked 8192 attempt; a single-Q01 diagnostic is separate from the later full-suite score. Automatic image routing and text context settings are not changed by this flag.
+
 For each run, use [docs/RUN_WORKFLOW.md](docs/RUN_WORKFLOW.md). New run requests use the [Benchmark run issue template](.github/ISSUE_TEMPLATE/benchmark-run.md). Before submitting evidence, run `python -m src.evaluation.check_evidence` with the issue's exact commit, suite, case selection, and modes. A successful evidence check means the files are ready for review. The reviewer still scores the raw answers and citations.
 
 1. **Before coding:** Pull latest `main`, check Jira (`SCRUM-198`–`SCRUM-201`), and follow [docs/PROJECT_STRUCTURE.md](docs/PROJECT_STRUCTURE.md) for where new code/manifests belong.

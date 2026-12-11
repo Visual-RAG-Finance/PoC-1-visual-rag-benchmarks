@@ -454,7 +454,9 @@ def leading_lines(text: str) -> list[str]:
     return [" ".join(line.casefold().split()) for line in text.splitlines() if line.strip()][:5]
 
 
-def ask_image_pages(question: str, candidates: list[dict], documents: dict[str, Path]) -> dict:
+def ask_image_pages(
+    question: str, candidates: list[dict], documents: dict[str, Path], num_ctx: int = 8192,
+) -> dict:
     """Read the same selected pages as the text comparator, rendered at 160 DPI."""
     import pymupdf
 
@@ -480,10 +482,11 @@ def ask_image_pages(question: str, candidates: list[dict], documents: dict[str, 
         "format": PAGE_SET_FIELDS,
         "stream": False,
         "keep_alive": 0,
-        "options": {"temperature": 0, "num_ctx": 8192},
+        "options": {"temperature": 0, "num_ctx": num_ctx},
     }
     record = {"model": payload["model"], "prompt": prompt, "evidence_sha256": hashes,
-              "evidence_kind": "full_page", "image_dpi": 160}
+              "evidence_kind": "full_page", "image_dpi": 160,
+              "request_options": payload["options"].copy()}
     started = perf_counter()
     try:
         raw = post_chat(payload)
@@ -552,11 +555,19 @@ def main() -> None:
     parser.add_argument("--retrieve-only", action="store_true")
     parser.add_argument("--top-k", type=int, choices=range(1, 21), default=3)
     parser.add_argument("--answer-mode", choices=("auto", "text", "image"), default="auto")
+    parser.add_argument(
+        "--image-num-ctx", type=int, default=8192,
+        help="Ollama context tokens for the explicit image comparator (default 8192).",
+    )
     parser.add_argument("--case", help="Run just the specified question ID against the full corpus")
     parser.add_argument(
         "--multiple-pages", action="store_true", help="Use up to three pages for text questions"
     )
     args = parser.parse_args()
+    if args.image_num_ctx < 1:
+        parser.error("Image context must be a positive integer.")
+    if args.image_num_ctx != 8192 and (args.answer_mode != "image" or args.retrieve_only):
+        parser.error("Custom image context requires image answer mode with model calls.")
     root = args.input_dir.resolve()
     manifest = json.loads((args.manifest or root / "inputs.json").read_bytes())
     questions = [case for case in manifest["questions"] if not args.case or case["id"] == args.case]
@@ -573,7 +584,8 @@ def main() -> None:
             validate_page_total(manifest, index)
             output.write(json.dumps({"type": "index", "documents": index,
                                      "top_k": args.top_k, "answer_mode": args.answer_mode,
-                                     "retrieve_only": args.retrieve_only}) + "\n")
+                                     "retrieve_only": args.retrieve_only,
+                                     "image_num_ctx": args.image_num_ctx}) + "\n")
             output.flush()
             # Group the answer calls by the route chosen by retrieval, after ranking each question.
             pending = []
@@ -597,6 +609,7 @@ def main() -> None:
                 "case_id": case["id"],
                 "top_k": args.top_k,
                 "answer_mode": args.answer_mode,
+                "image_num_ctx": args.image_num_ctx,
                 "candidates": [
                     {key: value for key, value in item.items() if key != "body"}
                     for item in candidates
@@ -621,7 +634,8 @@ def main() -> None:
             elif args.answer_mode == "text":
                 record.update(ask_text_pages(case["question"], selected))
             elif args.answer_mode == "image":
-                record.update(ask_image_pages(case["question"], selected, documents))
+                record.update(ask_image_pages(case["question"], selected, documents,
+                                              num_ctx=args.image_num_ctx))
             elif case.get("scan_units") and selected[0]["route"] != "image":
                 record.update(status="NOT_COVERED", reason="scan_evidence_unavailable")
             else:

@@ -25,6 +25,7 @@ def check_evidence(
     folder: Path, commit: str, suite: str, case: str | None = None,
     retrieve_only: bool = False, multiple_pages: bool = False,
     top_k: int = 3, answer_mode: str = "auto",
+    image_num_ctx: int = 8192,
 ) -> None:
     """Raise ValueError for incomplete evidence. Leave submitted files untouched."""
     import hashlib
@@ -64,7 +65,10 @@ def check_evidence(
     for field, expected in expected_info.items():
         if info.get(field) != expected:
             raise ValueError(f"Run metadata mismatch: {field}")
-    for field, expected, default in (("top_k", top_k, 3), ("answer_mode", answer_mode, "auto")):
+    for field, expected, default in (
+        ("top_k", top_k, 3), ("answer_mode", answer_mode, "auto"),
+        ("image_num_ctx", image_num_ctx, 8192),
+    ):
         if info.get(field, default) != expected:
             raise ValueError(f"Run metadata mismatch: {field}")
     if type(info.get("exit_code")) is not int or info["exit_code"] != 0:
@@ -103,9 +107,15 @@ def check_evidence(
             raise ValueError(f"{label} is missing a valid candidates list.")
         for field, expected, default in (
             ("top_k", top_k, 3), ("answer_mode", answer_mode, "auto"),
+            ("image_num_ctx", image_num_ctx, 8192),
         ):
             if item.get(field, default) != expected or records[0].get(field, default) != expected:
                 raise ValueError(f"{label} response mode mismatch: {field}")
+        if answer_mode == "image" and not retrieve_only and item.get("candidates"):
+            options = item.get("request_options")
+            if options is not None or image_num_ctx != 8192:
+                if not isinstance(options, dict) or options.get("num_ctx") != image_num_ctx:
+                    raise ValueError(f"{label} request context does not match image_num_ctx.")
         if item.get("status") == "blocked":
             raise ValueError(f"{label} is blocked. Report the error before any retry.")
         if item.get("status") not in statuses:
@@ -134,12 +144,15 @@ def main() -> int:
     parser.add_argument("--multiple-pages", action="store_true")
     parser.add_argument("--top-k", type=int, choices=range(1, 21), default=3)
     parser.add_argument("--answer-mode", choices=("auto", "text", "image"), default="auto")
+    parser.add_argument("--image-num-ctx", type=int, default=8192,
+                        help="Must match the run's explicit image context (default 8192).")
     args = parser.parse_args()
     try:
         check_evidence(
             args.folder, args.commit, args.suite, args.case,
             args.retrieve_only, args.multiple_pages,
             args.top_k, args.answer_mode,
+            args.image_num_ctx,
         )
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
         print(f"Evidence check failed: {error}")

@@ -192,6 +192,8 @@ git status -s
 
 The checker has no legacy manifest fallback for capstone. It verifies the recorded depth/mode and 450-page total, and requires raw model refusals for forced modes with retrieved evidence. Existing pilot/regression evidence remains readable with default depth/mode when those fields are absent.
 
+`--image-num-ctx` is forwarded from `src/evaluation/benchmark.py` to the explicit image comparator in `src/retrieval/page_retrieval.py`. It defaults to the historical 8192 and is recorded at run, index, query, and actual request-option levels. The checker requires the agreed value while accepting historical evidence without the new field as 8192. Custom values require explicit image answer generation. See [IMAGE_CONTEXT_RETRY.md](IMAGE_CONTEXT_RETRY.md) for the PR #14 failure and one-variable retry; `tests/test_image_context.py` covers option propagation, invariant images/prompts, validation, and old evidence compatibility.
+
 Use [RUN_WORKFLOW.md](RUN_WORKFLOW.md) to continue a run. Each run issue records the agreed options, and the [Benchmark run template](../.github/ISSUE_TEMPLATE/benchmark-run.md) supplies the request fields.
 
 The module `src/evaluation/check_evidence.py` reads the submitted run folder and approved Git files. It checks the requested cases, document IDs, recorded hashes, modes, completion, and blocked calls. Run it with `python -m src.evaluation.check_evidence --help` for arguments. It leaves the evidence available for the reviewer to score.

@@ -37,7 +37,16 @@ def main() -> int:
     parser.add_argument("--retrieve-only", action="store_true")
     parser.add_argument("--top-k", type=int, choices=range(1, 21), default=3)
     parser.add_argument("--answer-mode", choices=("auto", "text", "image"), default="auto")
+    parser.add_argument(
+        "--image-num-ctx", type=int, default=8192,
+        help="Ollama context tokens for the explicit image comparator (default 8192).",
+    )
     args = parser.parse_args()
+
+    if args.image_num_ctx < 1:
+        parser.error("Image context must be a positive integer.")
+    if args.image_num_ctx != 8192 and (args.answer_mode != "image" or args.retrieve_only):
+        parser.error("Custom image context requires image answer mode with model calls.")
 
     if args.suite == "capstone" and (args.top_k != 5 or not args.multiple_pages):
         parser.error("Capstone requires --top-k 5 --multiple-pages.")
@@ -84,6 +93,7 @@ def main() -> int:
         str(results),
         "--top-k", str(args.top_k),
         "--answer-mode", args.answer_mode,
+        "--image-num-ctx", str(args.image_num_ctx),
     ]
     if args.case is not None:
         command.extend(("--case", args.case))
@@ -99,6 +109,7 @@ def main() -> int:
         "multiple_pages": args.multiple_pages,
         "top_k": args.top_k,
         "answer_mode": args.answer_mode,
+        "image_num_ctx": args.image_num_ctx,
         "started_utc": started.isoformat(),
         "environment": {
             "platform": platform.platform(),
