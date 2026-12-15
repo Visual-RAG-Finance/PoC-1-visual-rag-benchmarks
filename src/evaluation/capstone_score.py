@@ -68,11 +68,12 @@ def main() -> int:
             if not (digest and args.manifest and args.questions):
                 raise ValueError("External scoring requires matching --manifest and --questions.")
             _, data = load_external(args.manifest, digest)
-            questions = json.loads(args.questions.read_bytes())
-            validate_key(data, questions, index["documents"])
         else:
             args.questions = args.questions or DATA_DIR / "questions.json"
-            questions = json.loads(args.questions.read_bytes())
+            # Original capstone responses predate manifest digests. IDs recur across packs.
+            data = json.loads((DATA_DIR / "suites" / "capstone.json").read_bytes())
+        questions = json.loads(args.questions.read_bytes())
+        validate_key(data, questions, index["documents"])
         if index.get("top_k") != 5:
             raise ValueError("Shared comparison requires five saved retrieval ranks.")
         if index.get("retrieve_only") is not args.retrieve_only:
