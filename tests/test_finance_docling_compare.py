@@ -436,3 +436,171 @@ def test_financial_table_alignment_reports_unassessable_explicitly() -> None:
     )
     assert duplicate_rows["semantic_table_alignment"]["status"] == "unassessable"
     assert duplicate_rows["semantic_table_alignment"]["unassessable_reason"] == "ambiguous_duplicate_row_labels"
+
+
+def test_financial_table_alignment_identical_complete_tables() -> None:
+    single_col = e3.compare_table_alignment(
+        "Revenue 10\nCost 20",
+        "| Item | USD |\n| --- | --- |\n| Revenue | 10 |\n| Cost | 20 |",
+    )
+    assert single_col["status"] == "aligned"
+    assert single_col["semantic_alignment_ratio"] == 1.0
+    assert single_col["row_coverage_ratio"] == 1.0
+    assert single_col["column_coverage_ratio"] == 1.0
+    assert single_col["rows_only_in_current"] == []
+    assert single_col["rows_only_in_docling"] == []
+    assert single_col["columns_only_in_current"] == []
+    assert single_col["columns_only_in_docling"] == []
+    assert single_col["values_only_in_current"] == []
+    assert single_col["values_only_in_docling"] == []
+    assert single_col["completeness"]["is_complete"] is True
+    assert single_col["completeness"]["cell_coverage_ratio"] == 1.0
+    assert single_col["completeness"]["end_to_end_exact_ratio"] == 1.0
+
+    multi_col = e3.compare_table_alignment(
+        "Line Item   2024   2023\nRevenue   10   20\nCost   5   8",
+        "| Line Item | 2024 | 2023 |\n| --- | ---: | ---: |\n| Revenue | 10 | 20 |\n| Cost | 5 | 8 |",
+    )
+    assert multi_col["status"] == "aligned"
+    assert multi_col["semantic_alignment_ratio"] == 1.0
+    assert multi_col["row_coverage_ratio"] == 1.0
+    assert multi_col["column_coverage_ratio"] == 1.0
+    assert multi_col["completeness"]["is_complete"] is True
+    assert multi_col["completeness"]["cell_coverage_ratio"] == 1.0
+    assert multi_col["completeness"]["end_to_end_exact_ratio"] == 1.0
+
+
+def test_financial_table_alignment_missing_and_additional_rows() -> None:
+    # Exact reproduction: missing financial row ("cost") in Docling.
+    missing_in_docling = e3.compare_table_alignment(
+        "Revenue 10\nCost 20",
+        "| Item | USD |\n| --- | --- |\n| Revenue | 10 |",
+    )
+    assert missing_in_docling["status"] == "partially_aligned"
+    assert missing_in_docling["compared_rows"] == 1
+    assert missing_in_docling["compared_cells"] == 1
+    assert missing_in_docling["exact_cell_matches"] == 1
+    assert missing_in_docling["semantic_alignment_ratio"] == 1.0
+    assert missing_in_docling["shared_row_labels"] == ["revenue"]
+    assert missing_in_docling["rows_only_in_current"] == ["cost"]
+    assert missing_in_docling["rows_only_in_docling"] == []
+    assert missing_in_docling["row_coverage_ratio"] == 0.5
+    assert missing_in_docling["completeness"]["is_complete"] is False
+    assert missing_in_docling["completeness"]["cell_coverage_ratio"] == 0.5
+    assert missing_in_docling["completeness"]["end_to_end_exact_ratio"] == 0.5
+    assert missing_in_docling["current_relation_count"] == 2
+    assert missing_in_docling["docling_relation_count"] == 1
+
+    # Symmetric case: additional financial row ("cost") in Docling.
+    extra_in_docling = e3.compare_table_alignment(
+        "Revenue 10",
+        "| Item | USD |\n| --- | --- |\n| Revenue | 10 |\n| Cost | 20 |",
+    )
+    assert extra_in_docling["status"] == "partially_aligned"
+    assert extra_in_docling["semantic_alignment_ratio"] == 1.0
+    assert extra_in_docling["shared_row_labels"] == ["revenue"]
+    assert extra_in_docling["rows_only_in_current"] == []
+    assert extra_in_docling["rows_only_in_docling"] == ["cost"]
+    assert extra_in_docling["row_coverage_ratio"] == 0.5
+    assert extra_in_docling["completeness"]["is_complete"] is False
+    assert extra_in_docling["completeness"]["cell_coverage_ratio"] == 0.5
+    assert extra_in_docling["completeness"]["end_to_end_exact_ratio"] == 0.5
+
+
+def test_financial_table_alignment_missing_values_and_missing_columns() -> None:
+    # Missing value in Docling (empty cell for Cost / 2023).
+    missing_val_doc = e3.compare_table_alignment(
+        "Line Item   2024   2023\nRevenue   10   20\nCost   5   8",
+        "| Line Item | 2024 | 2023 |\n| --- | ---: | ---: |\n| Revenue | 10 | 20 |\n| Cost | 5 | |",
+    )
+    assert missing_val_doc["status"] == "partially_aligned"
+    assert missing_val_doc["compared_cells"] == 3
+    assert missing_val_doc["exact_cell_matches"] == 3
+    assert missing_val_doc["semantic_alignment_ratio"] == 1.0
+    assert missing_val_doc["row_coverage_ratio"] == 1.0
+    assert missing_val_doc["column_coverage_ratio"] == 1.0
+    assert missing_val_doc["completeness"]["is_complete"] is False
+    assert missing_val_doc["completeness"]["cell_coverage_ratio"] == 0.75
+    assert missing_val_doc["values_only_in_docling"] == []
+    assert any(
+        item["row_label"] == "cost" and item["column"] == "2023" and item["value"] == "8"
+        for item in missing_val_doc["values_only_in_current"]
+    )
+
+    # Reverse direction: missing value in Current (Markdown current missing Cost / 2023).
+    missing_val_cur = e3.compare_table_alignment(
+        "| Line Item | 2024 | 2023 |\n| --- | ---: | ---: |\n| Revenue | 10 | 20 |\n| Cost | 5 | |",
+        "| Line Item | 2024 | 2023 |\n| --- | ---: | ---: |\n| Revenue | 10 | 20 |\n| Cost | 5 | 8 |",
+    )
+    assert missing_val_cur["status"] == "partially_aligned"
+    assert missing_val_cur["semantic_alignment_ratio"] == 1.0
+    assert missing_val_cur["values_only_in_current"] == []
+    assert any(
+        item["row_label"] == "cost" and item["column"] == "2023" and item["value"] == "8"
+        for item in missing_val_cur["values_only_in_docling"]
+    )
+
+    # Missing column in Docling (2023 omitted).
+    missing_col_doc = e3.compare_table_alignment(
+        "Line Item   2024   2023\nRevenue   10   20\nCost   5   8",
+        "| Line Item | 2024 |\n| --- | ---: |\n| Revenue | 10 |\n| Cost | 5 |",
+    )
+    assert missing_col_doc["status"] == "partially_aligned"
+    assert missing_col_doc["semantic_alignment_ratio"] == 1.0
+    assert missing_col_doc["compared_cells"] == 2
+    assert missing_col_doc["shared_columns"] == ["2024"]
+    assert missing_col_doc["columns_only_in_current"] == ["2023"]
+    assert missing_col_doc["columns_only_in_docling"] == []
+    assert missing_col_doc["column_coverage_ratio"] == 0.5
+    assert missing_col_doc["completeness"]["is_complete"] is False
+    assert missing_col_doc["completeness"]["cell_coverage_ratio"] == 0.5
+    assert len(missing_col_doc["values_only_in_current"]) == 2
+
+    # Additional column in Docling (2023 only in Docling).
+    extra_col_doc = e3.compare_table_alignment(
+        "Line Item   2024\nRevenue   10\nCost   5",
+        "| Line Item | 2024 | 2023 |\n| --- | ---: | ---: |\n| Revenue | 10 | 20 |\n| Cost | 5 | 8 |",
+    )
+    assert extra_col_doc["status"] == "partially_aligned"
+    assert extra_col_doc["semantic_alignment_ratio"] == 1.0
+    assert extra_col_doc["shared_columns"] == ["2024"]
+    assert extra_col_doc["columns_only_in_current"] == []
+    assert extra_col_doc["columns_only_in_docling"] == ["2023"]
+    assert extra_col_doc["column_coverage_ratio"] == 0.5
+    assert len(extra_col_doc["values_only_in_docling"]) == 2
+
+
+def test_financial_table_alignment_no_shared_rows_populates_coverage_and_markdown_report() -> None:
+    disjoint = e3.compare_table_alignment(
+        "Assets 100\nLiabilities 40",
+        "| Line Item | Amount |\n| --- | ---: |\n| Revenue | 100 |\n| Cost | 40 |",
+    )
+    assert disjoint["status"] == "unassessable"
+    assert disjoint["unassessable_reason"] == "no_shared_row_labels"
+    assert disjoint["rows_only_in_current"] == ["assets", "liabilities"]
+    assert disjoint["rows_only_in_docling"] == ["revenue", "cost"]
+    assert disjoint["row_coverage_ratio"] == 0.0
+
+    comp = e3.compare_page_texts(
+        "doc",
+        1,
+        "Revenue 10\nCost 20",
+        "| Item | USD |\n| --- | --- |\n| Revenue | 10 |",
+        current_route="text",
+        current_ocr_triggered=False,
+        current_ocr_ran=False,
+    )
+    md = e3.render_comparison_markdown(
+        {
+            "enabled": True,
+            "docling_version": "2.156.0",
+            "tableformer_mode": "accurate",
+            "device": "cpu",
+            "do_ocr": False,
+            "page_count": 1,
+            "pages": [comp],
+        }
+    )
+    assert "partially_aligned" in md
+    assert "row_coverage=0.5" in md
+    assert "['cost']" in md

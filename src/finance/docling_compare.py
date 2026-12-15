@@ -180,8 +180,7 @@ def extract_table_relations(text: str, *, is_markdown: bool = False) -> dict[str
             continue
 
         if (
-            is_markdown
-            and "|" in stripped
+            "|" in stripped
             and idx + 1 < len(lines)
             and _MD_SEPARATOR_RE.match(lines[idx + 1].strip())
         ):
@@ -208,20 +207,7 @@ def extract_table_relations(text: str, *, is_markdown: bool = False) -> dict[str
                     cell_mentions = [
                         m for m in extract_numeric_mentions(cell_text) if not m["is_year_like"]
                     ]
-                    if not cell_text.strip():
-                        relations.append(
-                            {
-                                "row_label": norm_label,
-                                "raw_row_label": raw_label.strip(),
-                                "col_header": norm_col,
-                                "raw_col_header": raw_col.strip(),
-                                "col_index": val_col_idx,
-                                "value": None,
-                                "raw_value": "",
-                                "source_kind": "markdown_table",
-                            }
-                        )
-                    elif len(cell_mentions) == 1:
+                    if len(cell_mentions) == 1:
                         relations.append(
                             {
                                 "row_label": norm_label,
@@ -231,6 +217,19 @@ def extract_table_relations(text: str, *, is_markdown: bool = False) -> dict[str
                                 "col_index": val_col_idx,
                                 "value": cell_mentions[0]["decimal"],
                                 "raw_value": cell_mentions[0]["raw"],
+                                "source_kind": "markdown_table",
+                            }
+                        )
+                    elif not cell_mentions:
+                        relations.append(
+                            {
+                                "row_label": norm_label,
+                                "raw_row_label": raw_label.strip(),
+                                "col_header": norm_col,
+                                "raw_col_header": raw_col.strip(),
+                                "col_index": val_col_idx,
+                                "value": None,
+                                "raw_value": cell_text.strip(),
                                 "source_kind": "markdown_table",
                             }
                         )
@@ -250,7 +249,10 @@ def extract_table_relations(text: str, *, is_markdown: bool = False) -> dict[str
                 pending_col_headers = [p.casefold() for p in line_periods]
             elif "|" not in stripped:
                 cols = [c.strip() for c in _MULTI_SPACE_COL_RE.split(stripped) if c.strip()]
-                if len(cols) >= 3:
+                if len(cols) >= 3 or (
+                    len(cols) == 2
+                    and len([p for p in extract_periods(cols[1]) if "-" not in p]) == 1
+                ):
                     pending_col_headers = [_normalize_col_header(c) for c in cols[1:]]
                 else:
                     pending_col_headers = []
@@ -325,7 +327,7 @@ def _find_matching_header_for_value(
 
 
 def compare_table_alignment(current_text: str, docling_markdown: str) -> dict[str, Any]:
-    """Compare row-label, column-header, and value alignment between extractions."""
+    """Compare row-label, column-header, value alignment, and completeness symmetrically."""
     cur_extracted = extract_table_relations(current_text, is_markdown=False)
     doc_extracted = extract_table_relations(docling_markdown, is_markdown=True)
 
@@ -334,7 +336,42 @@ def compare_table_alignment(current_text: str, docling_markdown: str) -> dict[st
     cur_dups = set(cur_extracted["duplicate_row_labels"])
     doc_dups = set(doc_extracted["duplicate_row_labels"])
 
-    def _unassessable(reason: str, *, unassessable_rows: list[str] | None = None) -> dict[str, Any]:
+    cur_row_labels = cur_extracted["row_labels"]
+    doc_row_labels = doc_extracted["row_labels"]
+    cur_label_set = set(cur_row_labels)
+    doc_label_set = set(doc_row_labels)
+    shared_row_labels = [lbl for lbl in cur_row_labels if lbl in doc_label_set]
+    rows_only_in_current = [lbl for lbl in cur_row_labels if lbl not in doc_label_set]
+    rows_only_in_docling = [lbl for lbl in doc_row_labels if lbl not in cur_label_set]
+    union_row_count = (
+        len(shared_row_labels) + len(rows_only_in_current) + len(rows_only_in_docling)
+    )
+    row_coverage_ratio = (
+        round(len(shared_row_labels) / union_row_count, 4) if union_row_count else None
+    )
+
+    only_cur_row_cells = sum(
+        1
+        for rel in cur_rels
+        if rel["row_label"] in set(rows_only_in_current) and rel["value"] is not None
+    )
+    only_doc_row_cells = sum(
+        1
+        for rel in doc_rels
+        if rel["row_label"] in set(rows_only_in_docling) and rel["value"] is not None
+    )
+
+    def _unassessable(
+        reason: str,
+        *,
+        unassessable_rows: list[str] | None = None,
+        shared_columns: list[str] | None = None,
+        columns_only_in_current: list[str] | None = None,
+        columns_only_in_docling: list[str] | None = None,
+        column_coverage_ratio: float | None = None,
+        values_only_in_current: list[dict[str, Any]] | None = None,
+        values_only_in_docling: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
         return {
             "status": "unassessable",
             "unassessable_reason": reason,
@@ -343,6 +380,27 @@ def compare_table_alignment(current_text: str, docling_markdown: str) -> dict[st
             "compared_cells": 0,
             "exact_cell_matches": 0,
             "semantic_alignment_ratio": None,
+            "shared_row_labels": shared_row_labels,
+            "rows_only_in_current": rows_only_in_current,
+            "rows_only_in_docling": rows_only_in_docling,
+            "row_coverage_ratio": row_coverage_ratio,
+            "shared_columns": shared_columns or [],
+            "columns_only_in_current": columns_only_in_current or [],
+            "columns_only_in_docling": columns_only_in_docling or [],
+            "column_coverage_ratio": column_coverage_ratio,
+            "values_only_in_current": values_only_in_current or [],
+            "values_only_in_docling": values_only_in_docling or [],
+            "completeness": {
+                "is_complete": False,
+                "current_row_count": len(cur_row_labels),
+                "docling_row_count": len(doc_row_labels),
+                "shared_row_count": len(shared_row_labels),
+                "union_row_count": union_row_count,
+                "current_non_empty_cells": sum(1 for r in cur_rels if r["value"] is not None),
+                "docling_non_empty_cells": sum(1 for r in doc_rels if r["value"] is not None),
+                "cell_coverage_ratio": 0.0 if (cur_rels or doc_rels) else None,
+                "end_to_end_exact_ratio": 0.0 if (cur_rels or doc_rels) else None,
+            },
             "swapped_values": [],
             "displaced_columns": [],
             "value_mismatches": [],
@@ -358,14 +416,11 @@ def compare_table_alignment(current_text: str, docling_markdown: str) -> dict[st
     if not doc_rels:
         return _unassessable("docling_lacks_row_value_relations")
 
-    cur_labels = set(cur_extracted["row_labels"])
-    doc_labels = set(doc_extracted["row_labels"])
-    shared_labels = [lbl for lbl in cur_extracted["row_labels"] if lbl in doc_labels]
-    if not shared_labels:
+    if not shared_row_labels:
         return _unassessable("no_shared_row_labels")
 
-    unassessable_rows = sorted((cur_dups | doc_dups) & cur_labels & doc_labels)
-    assessable_labels = [lbl for lbl in shared_labels if lbl not in unassessable_rows]
+    unassessable_rows = sorted((cur_dups | doc_dups) & cur_label_set & doc_label_set)
+    assessable_labels = [lbl for lbl in shared_row_labels if lbl not in unassessable_rows]
     if not assessable_labels:
         return _unassessable(
             "ambiguous_duplicate_row_labels",
@@ -397,62 +452,150 @@ def compare_table_alignment(current_text: str, docling_markdown: str) -> dict[st
 
     cur_indexed: dict[str, dict[str, dict[str, Any]]] = {}
     doc_indexed: dict[str, dict[str, dict[str, Any]]] = {}
+    cur_col_order: list[str] = []
+    doc_col_order: list[str] = []
     for lbl in assessable_labels:
         cur_indexed[lbl] = {}
         for rel in cur_by_row[lbl]:
             key = rel["col_header"] if use_header_mode else str(rel["col_index"])
             cur_indexed[lbl][key] = rel
+            if key not in cur_col_order:
+                cur_col_order.append(key)
         doc_indexed[lbl] = {}
         for rel in doc_by_row[lbl]:
             key = rel["col_header"] if use_header_mode else str(rel["col_index"])
             doc_indexed[lbl][key] = rel
+            if key not in doc_col_order:
+                doc_col_order.append(key)
+
+    cur_col_set = set(cur_col_order)
+    doc_col_set = set(doc_col_order)
+    shared_columns = [c for c in cur_col_order if c in doc_col_set]
+    columns_only_in_current = [c for c in cur_col_order if c not in doc_col_set]
+    columns_only_in_docling = [c for c in doc_col_order if c not in cur_col_set]
+    union_col_count = (
+        len(shared_columns) + len(columns_only_in_current) + len(columns_only_in_docling)
+    )
+    column_coverage_ratio = (
+        round(len(shared_columns) / union_col_count, 4) if union_col_count else None
+    )
 
     compared_cells = 0
     exact_matches = 0
     displaced_columns: list[dict[str, Any]] = []
     mismatched_cells: list[dict[str, Any]] = []
+    values_only_in_current: list[dict[str, Any]] = []
+    values_only_in_docling: list[dict[str, Any]] = []
+    displaced_docling_targets: set[tuple[str, str]] = set()
+    displaced_current_targets: set[tuple[str, str]] = set()
 
     for lbl in assessable_labels:
         c_row = cur_indexed[lbl]
         d_row = doc_indexed[lbl]
-        for col_key, c_cell in c_row.items():
-            c_val = c_cell["value"]
-            if c_val is None:
-                continue
+        row_col_keys = list(dict.fromkeys([*c_row.keys(), *d_row.keys()]))
+        for col_key in row_col_keys:
+            c_cell = c_row.get(col_key)
             d_cell = d_row.get(col_key)
-            compared_cells += 1
-            if d_cell is not None and d_cell["value"] == c_val:
-                exact_matches += 1
-                continue
+            c_val = c_cell["value"] if c_cell is not None else None
+            d_val = d_cell["value"] if d_cell is not None else None
 
-            shifted_col = _find_matching_header_for_value(d_row, c_val, col_key)
-            if shifted_col is not None:
-                displaced_columns.append(
-                    {
-                        "row_label": lbl,
-                        "expected_column": col_key,
-                        "actual_docling_column": shifted_col,
-                        "value": str(c_val),
-                        "docling_value_at_expected_column": (
-                            str(d_cell["value"])
-                            if d_cell is not None and d_cell["value"] is not None
-                            else None
-                        ),
-                    }
-                )
-            else:
+            if c_val is not None and d_val is not None:
+                compared_cells += 1
+                if c_val == d_val:
+                    exact_matches += 1
+                    continue
+                shifted_doc = _find_matching_header_for_value(d_row, c_val, col_key)
+                if shifted_doc is not None:
+                    displaced_docling_targets.add((lbl, shifted_doc))
+                    displaced_columns.append(
+                        {
+                            "row_label": lbl,
+                            "expected_column": col_key,
+                            "actual_docling_column": shifted_doc,
+                            "value": str(c_val),
+                            "docling_value_at_expected_column": str(d_val),
+                        }
+                    )
+                    continue
+                shifted_cur = _find_matching_header_for_value(c_row, d_val, col_key)
+                if shifted_cur is not None:
+                    displaced_current_targets.add((lbl, shifted_cur))
+                    displaced_columns.append(
+                        {
+                            "row_label": lbl,
+                            "expected_column": shifted_cur,
+                            "actual_docling_column": col_key,
+                            "value": str(d_val),
+                            "current_value_at_docling_column": str(c_val),
+                        }
+                    )
+                    continue
                 mismatched_cells.append(
                     {
                         "row_label": lbl,
                         "column": col_key,
                         "current_value": str(c_val),
-                        "docling_value": (
-                            str(d_cell["value"])
-                            if d_cell is not None and d_cell["value"] is not None
-                            else None
-                        ),
+                        "docling_value": str(d_val),
                     }
                 )
+            elif c_val is not None and d_val is None:
+                if (lbl, col_key) in displaced_current_targets:
+                    continue
+                shifted_doc = _find_matching_header_for_value(d_row, c_val, col_key)
+                if shifted_doc is not None:
+                    compared_cells += 1
+                    displaced_docling_targets.add((lbl, shifted_doc))
+                    displaced_columns.append(
+                        {
+                            "row_label": lbl,
+                            "expected_column": col_key,
+                            "actual_docling_column": shifted_doc,
+                            "value": str(c_val),
+                            "docling_value_at_expected_column": None,
+                        }
+                    )
+                else:
+                    values_only_in_current.append(
+                        {
+                            "row_label": lbl,
+                            "column": col_key,
+                            "value": str(c_val),
+                            "reason": (
+                                "column_only_in_current"
+                                if col_key not in d_row
+                                else "empty_in_docling"
+                            ),
+                        }
+                    )
+            elif c_val is None and d_val is not None:
+                if (lbl, col_key) in displaced_docling_targets:
+                    continue
+                shifted_cur = _find_matching_header_for_value(c_row, d_val, col_key)
+                if shifted_cur is not None:
+                    compared_cells += 1
+                    displaced_current_targets.add((lbl, shifted_cur))
+                    displaced_columns.append(
+                        {
+                            "row_label": lbl,
+                            "expected_column": shifted_cur,
+                            "actual_docling_column": col_key,
+                            "value": str(d_val),
+                            "current_value_at_docling_column": None,
+                        }
+                    )
+                else:
+                    values_only_in_docling.append(
+                        {
+                            "row_label": lbl,
+                            "column": col_key,
+                            "value": str(d_val),
+                            "reason": (
+                                "column_only_in_docling"
+                                if col_key not in c_row
+                                else "empty_in_current"
+                            ),
+                        }
+                    )
 
     # Detect cross-row value swaps among non-matching cells
     swapped_values: list[dict[str, Any]] = []
@@ -489,13 +632,60 @@ def compare_table_alignment(current_text: str, docling_markdown: str) -> dict[st
             remaining_value_mismatches.append(m1)
 
     if compared_cells == 0:
-        return _unassessable("no_comparable_cells", unassessable_rows=unassessable_rows)
+        return _unassessable(
+            "no_comparable_cells",
+            unassessable_rows=unassessable_rows,
+            shared_columns=shared_columns,
+            columns_only_in_current=columns_only_in_current,
+            columns_only_in_docling=columns_only_in_docling,
+            column_coverage_ratio=column_coverage_ratio,
+            values_only_in_current=values_only_in_current,
+            values_only_in_docling=values_only_in_docling,
+        )
+
+    unassessable_row_cells = sum(
+        max(
+            sum(1 for r in cur_rels if r["row_label"] == lbl and r["value"] is not None),
+            sum(1 for r in doc_rels if r["row_label"] == lbl and r["value"] is not None),
+        )
+        for lbl in unassessable_rows
+    )
+    union_non_empty_cells = (
+        compared_cells
+        + len(values_only_in_current)
+        + len(values_only_in_docling)
+        + only_cur_row_cells
+        + only_doc_row_cells
+        + unassessable_row_cells
+    )
+    is_complete = not any(
+        (
+            rows_only_in_current,
+            rows_only_in_docling,
+            columns_only_in_current,
+            columns_only_in_docling,
+            values_only_in_current,
+            values_only_in_docling,
+            unassessable_rows,
+        )
+    )
+    cell_coverage_ratio = (
+        round(compared_cells / union_non_empty_cells, 4) if union_non_empty_cells else None
+    )
+    end_to_end_exact_ratio = (
+        round(exact_matches / union_non_empty_cells, 4) if union_non_empty_cells else None
+    )
 
     ratio = round(exact_matches / compared_cells, 4)
-    has_issues = bool(
+    has_alignment_errors = bool(
         swapped_values or displaced_columns or remaining_value_mismatches or unassessable_rows
     )
-    status = "aligned" if (not has_issues and exact_matches == compared_cells) else "misaligned"
+    if has_alignment_errors or exact_matches < compared_cells:
+        status = "misaligned"
+    elif not is_complete:
+        status = "partially_aligned"
+    else:
+        status = "aligned"
 
     return {
         "status": status,
@@ -505,6 +695,27 @@ def compare_table_alignment(current_text: str, docling_markdown: str) -> dict[st
         "compared_cells": compared_cells,
         "exact_cell_matches": exact_matches,
         "semantic_alignment_ratio": ratio,
+        "shared_row_labels": shared_row_labels,
+        "rows_only_in_current": rows_only_in_current,
+        "rows_only_in_docling": rows_only_in_docling,
+        "row_coverage_ratio": row_coverage_ratio,
+        "shared_columns": shared_columns,
+        "columns_only_in_current": columns_only_in_current,
+        "columns_only_in_docling": columns_only_in_docling,
+        "column_coverage_ratio": column_coverage_ratio,
+        "values_only_in_current": values_only_in_current,
+        "values_only_in_docling": values_only_in_docling,
+        "completeness": {
+            "is_complete": is_complete,
+            "current_row_count": len(cur_row_labels),
+            "docling_row_count": len(doc_row_labels),
+            "shared_row_count": len(shared_row_labels),
+            "union_row_count": union_row_count,
+            "current_non_empty_cells": sum(1 for r in cur_rels if r["value"] is not None),
+            "docling_non_empty_cells": sum(1 for r in doc_rels if r["value"] is not None),
+            "cell_coverage_ratio": cell_coverage_ratio,
+            "end_to_end_exact_ratio": end_to_end_exact_ratio,
+        },
         "swapped_values": swapped_values,
         "displaced_columns": displaced_columns,
         "value_mismatches": remaining_value_mismatches,
@@ -970,11 +1181,12 @@ def render_comparison_markdown(report: dict[str, Any]) -> str:
         sem = item.get("semantic_table_alignment", {})
         sem_status = sem.get("status", "N/A")
         sem_ratio = sem.get("semantic_alignment_ratio")
-        sem_cell = (
-            f"{sem_status} ({sem_ratio:.2f})"
-            if isinstance(sem_ratio, float)
-            else f"{sem_status} ({sem.get('unassessable_reason') or 'N/A'})"
-        )
+        row_cov = sem.get("row_coverage_ratio")
+        if isinstance(sem_ratio, float):
+            row_part = f", rows={row_cov:.2f}" if isinstance(row_cov, float) else ""
+            sem_cell = f"{sem_status} (align={sem_ratio:.2f}{row_part})"
+        else:
+            sem_cell = f"{sem_status} ({sem.get('unassessable_reason') or 'N/A'})"
         cur_sec = item["timings"]["current_seconds"]
         doc_sec = item["timings"]["docling_seconds"]
         lines.append(
@@ -1010,6 +1222,16 @@ def render_comparison_markdown(report: dict[str, Any]) -> str:
                 f"swapped={len(sem.get('swapped_values', []))}, "
                 f"displaced_cols={len(sem.get('displaced_columns', []))}, "
                 f"reason={sem.get('unassessable_reason')}",
+                f"- **Row & column coverage:** complete={sem.get('completeness', {}).get('is_complete')}, "
+                f"row_coverage={sem.get('row_coverage_ratio')}, "
+                f"column_coverage={sem.get('column_coverage_ratio')}, "
+                f"cell_coverage={sem.get('completeness', {}).get('cell_coverage_ratio')}, "
+                f"rows_only_current={sem.get('rows_only_in_current', [])}, "
+                f"rows_only_docling={sem.get('rows_only_in_docling', [])}, "
+                f"cols_only_current={sem.get('columns_only_in_current', [])}, "
+                f"cols_only_docling={sem.get('columns_only_in_docling', [])}, "
+                f"values_only_current={len(sem.get('values_only_in_current', []))}, "
+                f"values_only_docling={len(sem.get('values_only_in_docling', []))}",
                 "",
             ]
         )
