@@ -5,15 +5,19 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import asdict, dataclass, field
+from decimal import Decimal
 from typing import Any
 
 from src.finance.types import (
+    CURRENCY_ALIASES,
+    SCALE_ALIASES,
     EvidenceRef,
     extract_currencies,
     extract_numeric_mentions,
     extract_periods,
     extract_scales,
     normalize_evidence_map,
+    normalize_period,
 )
 
 _MONETARY_QUESTION_RE = re.compile(
@@ -53,10 +57,128 @@ _MONTH_NAME_RE = re.compile(
     r"september|october|november|december)\b",
     re.IGNORECASE,
 )
+_DATE_DAY_PHRASE_RE = re.compile(
+    r"\b(?:(?:january|february|march|april|may|june|july|august|"
+    r"september|october|november|december)\s+(?:[12]?\d|3[01])(?:st|nd|rd|th)?|"
+    r"(?:[12]?\d|3[01])(?:st|nd|rd|th)?\s+(?:january|february|march|april|may|june|july|august|"
+    r"september|october|november|december))\b",
+    re.IGNORECASE,
+)
 _DUAL_UNIT_ASK_RE = re.compile(
     r"\b(?:(?:dollar|dollars|rupees|frw|riels?|amount)\s+and\s+(?:percentage|percent|%))(?!\w)",
     re.IGNORECASE,
 )
+_MD_TABLE_SEP_RE = re.compile(r"^\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)+\|?$")
+_SENTENCE_SPLIT_RE = re.compile(
+    r"(?<!\bU\.S)(?<!\bRs)(?<!\bLtd)(?<!\bInc)(?<!\bCorp)(?<!\bCo)(?<!\bNo)(?<!\bSt)"
+    r"(?<!\d)\.(?=\s|$)|;"
+)
+_CONJUNCTION_SPLIT_RE = re.compile(
+    r",\s+(?:while|whereas|and|but)\s+|\s+(?:while|whereas)\s+",
+    re.IGNORECASE,
+)
+_PERIOD_OCCURRENCE_RE = re.compile(
+    r"\bQ[1-4]\s*['’\-]?\s*(?:19|20)?\d{2}\b"
+    r"|\b[1-4]Q\s*['’\-]?\s*(?:19|20)?\d{2}\b"
+    r"|\bFY\s*['’\-]?\s*(?:19|20)?\d{2}\b"
+    r"|(?<![\d.,])(?:19\d{2}|20\d{2})(?!\d)",
+    re.IGNORECASE,
+)
+_LABEL_STOPWORDS = frozenset(
+    {
+        "a",
+        "an",
+        "and",
+        "are",
+        "as",
+        "at",
+        "be",
+        "by",
+        "for",
+        "from",
+        "how",
+        "in",
+        "into",
+        "is",
+        "it",
+        "its",
+        "of",
+        "on",
+        "or",
+        "than",
+        "that",
+        "the",
+        "their",
+        "this",
+        "to",
+        "under",
+        "was",
+        "were",
+        "what",
+        "when",
+        "which",
+        "while",
+        "whereas",
+        "with",
+        "amount",
+        "amounts",
+        "fiscal",
+        "year",
+        "ended",
+        "december",
+        "january",
+        "february",
+        "march",
+        "april",
+        "may",
+        "june",
+        "july",
+        "august",
+        "september",
+        "october",
+        "november",
+        "fy",
+    }
+    | {tok for k in CURRENCY_ALIASES for tok in re.findall(r"[a-z]+", k)}
+    | {tok for k in SCALE_ALIASES for tok in re.findall(r"[a-z]+", k)}
+)
+
+
+@dataclass(frozen=True)
+class FinancialContextRecord:
+    """Single unit/period-scoped financial evidence entry extracted from one page."""
+
+    evidence_id: str
+    periods: tuple[str, ...]
+    currencies: tuple[str, ...]
+    scales: tuple[str, ...]
+    label_tokens: frozenset[str]
+    mentions: tuple[dict[str, Any], ...]
+    text: str
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize context record for ValidationReport diagnostics."""
+        return {
+            "evidence_id": self.evidence_id,
+            "periods": list(self.periods),
+            "currencies": list(self.currencies),
+            "scales": list(self.scales),
+            "labels": sorted(self.label_tokens),
+            "values": [m["raw"] for m in self.mentions],
+        }
+
+
+@dataclass(frozen=True)
+class AnswerClaim:
+    """One period/unit-scoped numeric claim parsed from the model answer."""
+
+    text: str
+    periods: tuple[str, ...]
+    currencies: tuple[str, ...]
+    scales: tuple[str, ...]
+    label_tokens: frozenset[str]
+    non_percent_mentions: tuple[dict[str, Any], ...]
+    percent_mentions: tuple[dict[str, Any], ...]
 
 
 @dataclass(frozen=True)
@@ -98,6 +220,306 @@ class ValidationReport:
 
 def _non_range_periods(periods: list[str]) -> list[str]:
     return [period for period in periods if "-" not in period]
+
+
+def _mask_date_days(text: str) -> str:
+    return _DATE_DAY_PHRASE_RE.sub(lambda m: " " * len(m.group(0)), text)
+
+
+def _non_year_mentions(text: str) -> list[dict[str, Any]]:
+    cleaned = _mask_date_days(text)
+    return [m for m in extract_numeric_mentions(cleaned) if not m["is_year_like"]]
+
+
+def _non_year_non_percent_mentions(text: str) -> list[dict[str, Any]]:
+    cleaned = _mask_date_days(text)
+    return [
+        m
+        for m in extract_numeric_mentions(cleaned)
+        if not m["is_year_like"] and not m["is_percent"]
+    ]
+
+
+def _extract_label_tokens(text: str) -> frozenset[str]:
+    tokens = set()
+    for tok in re.findall(r"[A-Za-z]{2,}", text.casefold()):
+        if tok in _LABEL_STOPWORDS:
+            continue
+        if len(tok) > 3 and tok.endswith("s"):
+            tokens.add(tok[:-1])
+        tokens.add(tok)
+    return frozenset(tokens)
+
+
+def _split_clauses(text: str) -> list[str]:
+    clauses: list[str] = []
+    for raw_line in text.splitlines():
+        stripped = raw_line.strip()
+        if not stripped:
+            continue
+        for part in _SENTENCE_SPLIT_RE.split(stripped):
+            cleaned = part.strip()
+            if cleaned:
+                clauses.append(cleaned)
+    return clauses
+
+
+def _split_by_periods(clause: str) -> list[str]:
+    periods = _non_range_periods(extract_periods(clause))
+    mentions = _non_year_non_percent_mentions(clause)
+    if len(periods) < 2 or len(mentions) < 2:
+        return [clause]
+
+    conj_parts = [p.strip() for p in _CONJUNCTION_SPLIT_RE.split(clause) if p.strip()]
+    if len(conj_parts) >= 2 and all(
+        len(_non_range_periods(extract_periods(p))) <= 1 and _non_year_mentions(p)
+        for p in conj_parts
+    ):
+        return conj_parts
+
+    matches = list(_PERIOD_OCCURRENCE_RE.finditer(clause))
+    distinct_matches: list[re.Match[str]] = []
+    seen_norm: set[str] = set()
+    for m in matches:
+        norm = normalize_period(m.group(0))
+        if norm and norm not in seen_norm:
+            seen_norm.add(norm)
+            distinct_matches.append(m)
+    if len(distinct_matches) >= 2:
+        start_spans = [
+            clause[distinct_matches[i].start() : (
+                distinct_matches[i + 1].start()
+                if i + 1 < len(distinct_matches)
+                else len(clause)
+            )].strip()
+            for i in range(len(distinct_matches))
+        ]
+        if all(_non_year_mentions(span) for span in start_spans):
+            return start_spans
+
+        end_spans = [
+            clause[(distinct_matches[i - 1].end() if i > 0 else 0) : distinct_matches[i].end()].strip()
+            for i in range(len(distinct_matches))
+        ]
+        if all(_non_year_mentions(span) for span in end_spans):
+            return end_spans
+
+    return [clause]
+
+
+def _split_md_cells(line: str) -> list[str]:
+    stripped = line.strip()
+    if stripped.startswith("|"):
+        stripped = stripped[1:]
+    if stripped.endswith("|"):
+        stripped = stripped[:-1]
+    return [cell.strip() for cell in stripped.split("|")]
+
+
+def _extract_evidence_contexts(scope_refs: list[EvidenceRef]) -> list[FinancialContextRecord]:
+    """Extract period/unit/label-scoped numeric records from each cited evidence page."""
+    records: list[FinancialContextRecord] = []
+    for ref in scope_refs:
+        if not ref.body:
+            continue
+        lines = ref.body.splitlines()
+        header_periods: tuple[str, ...] = ()
+        header_currencies: tuple[str, ...] = ()
+        header_scales: tuple[str, ...] = ()
+        pending_col_periods: tuple[str, ...] = ()
+
+        idx = 0
+        while idx < len(lines):
+            raw_line = lines[idx]
+            stripped = raw_line.strip()
+            if not stripped:
+                idx += 1
+                continue
+
+            # Markdown table block
+            if (
+                "|" in stripped
+                and idx + 1 < len(lines)
+                and _MD_TABLE_SEP_RE.match(lines[idx + 1].strip())
+            ):
+                headers = _split_md_cells(stripped)
+                col_periods = [tuple(_non_range_periods(extract_periods(h))) for h in headers]
+                col_currencies = [tuple(extract_currencies(h)) for h in headers]
+                col_scales = [
+                    tuple(s for s in extract_scales(h) if s != "units") for h in headers
+                ]
+                idx += 2
+                while idx < len(lines):
+                    row_line = lines[idx].strip()
+                    if not row_line or "|" not in row_line:
+                        break
+                    cells = _split_md_cells(row_line)
+                    row_label_text = cells[0] if cells else ""
+                    row_label_tokens = _extract_label_tokens(row_label_text)
+                    row_periods = tuple(_non_range_periods(extract_periods(row_label_text)))
+                    row_currencies = tuple(extract_currencies(row_label_text))
+                    row_scales = tuple(
+                        s for s in extract_scales(row_label_text) if s != "units"
+                    )
+                    for col_idx, cell_text in enumerate(cells):
+                        cell_mentions = _non_year_mentions(cell_text)
+                        if not cell_mentions:
+                            continue
+                        cp = col_periods[col_idx] if col_idx < len(col_periods) else ()
+                        cc = col_currencies[col_idx] if col_idx < len(col_currencies) else ()
+                        cs = col_scales[col_idx] if col_idx < len(col_scales) else ()
+
+                        eff_periods = (
+                            tuple(_non_range_periods(extract_periods(cell_text)))
+                            or cp
+                            or row_periods
+                            or header_periods
+                        )
+                        eff_currencies = (
+                            tuple(extract_currencies(cell_text))
+                            or cc
+                            or row_currencies
+                            or header_currencies
+                        )
+                        eff_scales = (
+                            tuple(s for s in extract_scales(cell_text) if s != "units")
+                            or cs
+                            or row_scales
+                            or header_scales
+                        )
+                        records.append(
+                            FinancialContextRecord(
+                                evidence_id=ref.id,
+                                periods=eff_periods,
+                                currencies=eff_currencies,
+                                scales=eff_scales,
+                                label_tokens=row_label_tokens | _extract_label_tokens(cell_text),
+                                mentions=tuple(cell_mentions),
+                                text=f"{row_label_text} | {headers[col_idx] if col_idx < len(headers) else ''} | {cell_text}",
+                            )
+                        )
+                    idx += 1
+                pending_col_periods = ()
+                continue
+
+            # Plain-text clauses on this line
+            for clause in _SENTENCE_SPLIT_RE.split(stripped):
+                clause_clean = clause.strip()
+                if not clause_clean:
+                    continue
+                clause_mentions = _non_year_non_percent_mentions(clause_clean)
+                clause_all_mentions = _non_year_mentions(clause_clean)
+                clause_periods = tuple(_non_range_periods(extract_periods(clause_clean)))
+                clause_currencies = tuple(extract_currencies(clause_clean))
+                clause_scales = tuple(
+                    s for s in extract_scales(clause_clean) if s != "units"
+                )
+
+                if not clause_mentions and not clause_all_mentions:
+                    # Header-only clause updates page/section defaults without emitting values.
+                    if clause_periods:
+                        header_periods = clause_periods
+                        pending_col_periods = (
+                            clause_periods if len(clause_periods) >= 2 else ()
+                        )
+                    if clause_currencies:
+                        header_currencies = clause_currencies
+                    if clause_scales:
+                        header_scales = clause_scales
+                    continue
+
+                # Multi-column plain-text table row aligned with pending column periods
+                if (
+                    pending_col_periods
+                    and not clause_periods
+                    and len(clause_mentions) == len(pending_col_periods)
+                    and re.search(r"[A-Za-z]{2,}", clause_clean)
+                ):
+                    eff_currencies = clause_currencies or header_currencies
+                    eff_scales = clause_scales or header_scales
+                    row_labels = _extract_label_tokens(clause_clean)
+                    for col_period, mention in zip(
+                        pending_col_periods, clause_mentions, strict=True
+                    ):
+                        records.append(
+                            FinancialContextRecord(
+                                evidence_id=ref.id,
+                                periods=(col_period,),
+                                currencies=eff_currencies,
+                                scales=eff_scales,
+                                label_tokens=row_labels,
+                                mentions=(mention,),
+                                text=clause_clean,
+                            )
+                        )
+                    continue
+
+                for span in _split_by_periods(clause_clean):
+                    span_mentions = _non_year_mentions(span)
+                    if not span_mentions:
+                        continue
+                    span_periods = tuple(_non_range_periods(extract_periods(span)))
+                    span_currencies = tuple(extract_currencies(span))
+                    span_scales = tuple(s for s in extract_scales(span) if s != "units")
+                    eff_periods = span_periods or clause_periods or header_periods
+                    eff_currencies = span_currencies or clause_currencies or header_currencies
+                    eff_scales = span_scales or clause_scales or header_scales
+                    records.append(
+                        FinancialContextRecord(
+                            evidence_id=ref.id,
+                            periods=eff_periods,
+                            currencies=eff_currencies,
+                            scales=eff_scales,
+                            label_tokens=_extract_label_tokens(span),
+                            mentions=tuple(span_mentions),
+                            text=span,
+                        )
+                    )
+            idx += 1
+    return records
+
+
+def _extract_answer_claims(answer: str, q_single_periods: list[str]) -> list[AnswerClaim]:
+    """Split the model answer into period/unit-scoped numeric claims."""
+    answer_periods_all = _non_range_periods(extract_periods(answer))
+    fallback_periods: tuple[str, ...] = ()
+    if len(answer_periods_all) == 1:
+        fallback_periods = (answer_periods_all[0],)
+    elif not answer_periods_all and len(q_single_periods) == 1:
+        fallback_periods = (q_single_periods[0],)
+
+    claims: list[AnswerClaim] = []
+    for clause in _split_clauses(answer):
+        clause_periods = tuple(_non_range_periods(extract_periods(clause)))
+        clause_currencies = tuple(extract_currencies(clause))
+        clause_scales = tuple(s for s in extract_scales(clause) if s != "units")
+        for span in _split_by_periods(clause):
+            mentions = extract_numeric_mentions(span)
+            non_percent = tuple(
+                m for m in mentions if not m["is_percent"] and not m["is_year_like"]
+            )
+            percent = tuple(m for m in mentions if m["is_percent"])
+            if not non_percent:
+                continue
+            span_periods = tuple(_non_range_periods(extract_periods(span)))
+            span_currencies = tuple(extract_currencies(span))
+            span_scales = tuple(s for s in extract_scales(span) if s != "units")
+            claims.append(
+                AnswerClaim(
+                    text=span,
+                    periods=span_periods or clause_periods or fallback_periods,
+                    currencies=span_currencies or clause_currencies,
+                    scales=span_scales or clause_scales,
+                    label_tokens=_extract_label_tokens(span),
+                    non_percent_mentions=non_percent,
+                    percent_mentions=percent,
+                )
+            )
+    return claims
+
+
+def _dedupe_preserve(items: list[str]) -> list[str]:
+    return list(dict.fromkeys(items))
 
 
 def _field_present_in_answer(field_name: str, answer: str) -> bool:
@@ -265,30 +687,324 @@ def validate_financial_answer(
     percent_numbers = [m for m in answer_mentions if m["is_percent"]]
 
     is_monetary_question = bool(_MONETARY_QUESTION_RE.search(question))
+    is_calc_q = bool(_CALCULATION_QUESTION_RE.search(question))
+    has_explicit_conversion = bool(_EXPLICIT_CONVERSION_RE.search(answer))
 
-    # 1. Currency check
-    expected_currencies = list(dict.fromkeys(question_currencies + evidence_currencies))
+    ev_single_periods = _non_range_periods(evidence_periods)
+    q_single_periods = _non_range_periods(question_periods)
+    a_single_periods = _non_range_periods(answer_periods)
+
+    evidence_contexts = _extract_evidence_contexts(scope_refs)
+    answer_claims = _extract_answer_claims(answer, q_single_periods)
+    q_label_tokens = _extract_label_tokens(question)
+
+    ev_all_mags: set[Decimal] = {
+        m["abs_decimal"] for m in evidence_mentions if not m["is_year_like"]
+    }
+
     currency_applicable = bool(non_percent_numbers) and (
         bool(question_currencies)
         or bool(answer_currencies)
         or (bool(evidence_currencies) and is_monetary_question)
     )
-    if currency_applicable:
-        if expected_currencies and not answer_currencies:
-            flags.append(
-                ValidationFlag(
-                    code="MISSING_CURRENCY",
-                    severity="error",
-                    field="currency",
-                    message=(
-                        f"Answer states numeric values without currency; "
-                        f"evidence/question indicates {expected_currencies}."
-                    ),
-                    evidence_ids=scope_ids,
-                )
+    scale_applicable = bool(non_percent_numbers) and (
+        bool(question_scales)
+        or bool(answer_scales)
+        or (bool(evidence_scales) and is_monetary_question)
+    )
+
+    ambiguous_detected = False
+
+    if answer_claims:
+        for claim in answer_claims:
+            claim_mags = {m["abs_decimal"] for m in claim.non_percent_mentions}
+            claim_currencies = list(claim.currencies) or answer_currencies
+            claim_scales = list(claim.scales) or answer_scales
+
+            # Narrow evidence context records by period -> label overlap -> value magnitude.
+            candidates = evidence_contexts
+            if claim.periods:
+                period_matches = [
+                    rec
+                    for rec in candidates
+                    if rec.periods and set(rec.periods).intersection(claim.periods)
+                ]
+                if period_matches:
+                    candidates = period_matches
+
+            if len(candidates) > 1:
+                query_labels = claim.label_tokens | q_label_tokens
+                if query_labels:
+                    overlaps = [len(rec.label_tokens & query_labels) for rec in candidates]
+                    max_ov = max(overlaps)
+                    min_ov = min(overlaps)
+                    if max_ov > 0 and max_ov > min_ov:
+                        candidates = [
+                            rec
+                            for rec, ov in zip(candidates, overlaps, strict=True)
+                            if ov == max_ov
+                        ]
+
+            value_matches: list[FinancialContextRecord] = []
+            if not is_calc_q and candidates:
+                value_matches = [
+                    rec
+                    for rec in candidates
+                    if {m["abs_decimal"] for m in rec.mentions}.intersection(claim_mags)
+                ]
+
+            target_records = value_matches if value_matches else candidates
+            target_ids = _dedupe_preserve([rec.evidence_id for rec in target_records]) or scope_ids
+
+            target_currencies = _dedupe_preserve(
+                [c for rec in target_records for c in rec.currencies]
             )
-            missing_fields.append("currency")
-        elif expected_currencies and answer_currencies:
+            candidate_currencies = _dedupe_preserve(
+                [c for rec in candidates for c in rec.currencies]
+            )
+            target_scales = _dedupe_preserve(
+                [s for rec in target_records for s in rec.scales]
+            )
+            candidate_scales = _dedupe_preserve(
+                [s for rec in candidates for s in rec.scales]
+            )
+
+            # Ambiguous evidence context check (never guess when evidence conflicts).
+            ambiguous_reasons: list[str] = []
+            if currency_applicable:
+                multi_cur_record = any(len(rec.currencies) > 1 for rec in target_records)
+                effective_cur_pool = target_currencies
+                if question_currencies:
+                    narrowed_cur = [c for c in effective_cur_pool if c in question_currencies]
+                    if narrowed_cur:
+                        effective_cur_pool = narrowed_cur
+                if multi_cur_record and not (
+                    question_currencies and len(effective_cur_pool) == 1
+                ):
+                    ambiguous_reasons.append(f"conflicting currencies {target_currencies}")
+                elif len(effective_cur_pool) > 1:
+                    ambiguous_reasons.append(f"conflicting currencies {effective_cur_pool}")
+
+            if scale_applicable:
+                multi_scale_record = any(len(rec.scales) > 1 for rec in target_records)
+                effective_scale_pool = target_scales
+                if question_scales:
+                    narrowed_scales = [s for s in effective_scale_pool if s in question_scales]
+                    if narrowed_scales:
+                        effective_scale_pool = narrowed_scales
+                if multi_scale_record and not (
+                    question_scales and len(effective_scale_pool) == 1
+                ):
+                    ambiguous_reasons.append(f"conflicting scales {target_scales}")
+                elif len(effective_scale_pool) > 1:
+                    ambiguous_reasons.append(f"conflicting scales {effective_scale_pool}")
+
+            if ambiguous_reasons:
+                ambiguous_detected = True
+                flags.append(
+                    ValidationFlag(
+                        code="AMBIGUOUS_EVIDENCE_CONTEXT",
+                        severity="warning",
+                        field="context",
+                        message=(
+                            "Cited evidence has ambiguous context ("
+                            + "; ".join(ambiguous_reasons)
+                            + ") for the claim; refusing to guess."
+                        ),
+                        evidence_ids=target_ids,
+                    )
+                )
+                mismatches.append("context")
+
+            # 1. Currency check scoped to the matched context
+            expected_claim_currencies = _dedupe_preserve(
+                (target_currencies or candidate_currencies)
+                if (target_currencies or candidate_currencies)
+                else question_currencies
+            )
+            if currency_applicable:
+                if expected_claim_currencies and not claim_currencies:
+                    flags.append(
+                        ValidationFlag(
+                            code="MISSING_CURRENCY",
+                            severity="error",
+                            field="currency",
+                            message=(
+                                f"Answer states numeric values without currency; "
+                                f"matched evidence context indicates {expected_claim_currencies}."
+                            ),
+                            evidence_ids=target_ids,
+                        )
+                    )
+                    missing_fields.append("currency")
+                elif expected_claim_currencies and claim_currencies:
+                    unexpected = [
+                        c for c in claim_currencies if c not in expected_claim_currencies
+                    ]
+                    if unexpected:
+                        flags.append(
+                            ValidationFlag(
+                                code="CURRENCY_MISMATCH",
+                                severity="error",
+                                field="currency",
+                                message=(
+                                    f"Answer currency {unexpected} conflicts with "
+                                    f"period/context currencies {expected_claim_currencies}."
+                                ),
+                                evidence_ids=target_ids,
+                            )
+                        )
+                        mismatches.append("currency")
+
+            # 2. Scale check scoped to the matched context
+            expected_claim_scales = _dedupe_preserve(
+                (target_scales or candidate_scales)
+                if (target_scales or candidate_scales)
+                else question_scales
+            )
+            if scale_applicable:
+                if expected_claim_scales and not claim_scales:
+                    flags.append(
+                        ValidationFlag(
+                            code="MISSING_SCALE",
+                            severity="error",
+                            field="scale",
+                            message=(
+                                f"Answer omits scale; matched evidence context indicates "
+                                f"{expected_claim_scales}."
+                            ),
+                            evidence_ids=target_ids,
+                        )
+                    )
+                    missing_fields.append("scale")
+                elif expected_claim_scales and claim_scales:
+                    unexpected_scales = [
+                        s for s in claim_scales if s not in expected_claim_scales
+                    ]
+                    if unexpected_scales and not has_explicit_conversion:
+                        flags.append(
+                            ValidationFlag(
+                                code="SCALE_MISMATCH",
+                                severity="error",
+                                field="scale",
+                                message=(
+                                    f"Answer scale {unexpected_scales} conflicts with "
+                                    f"period/context scales {expected_claim_scales} "
+                                    f"without explicit conversion."
+                                ),
+                                evidence_ids=target_ids,
+                            )
+                        )
+                        mismatches.append("scale")
+
+            # 3. Sign check scoped to the matched context
+            sign_source_mentions = (
+                [m for rec in target_records for m in rec.mentions]
+                if target_records
+                else evidence_mentions
+            )
+            if sign_source_mentions:
+                ev_neg_mags = {
+                    m["abs_decimal"]
+                    for m in sign_source_mentions
+                    if m["is_negative"] and not m["is_percent"] and not m["is_year_like"]
+                }
+                ev_pos_mags = {
+                    m["abs_decimal"]
+                    for m in sign_source_mentions
+                    if not m["is_negative"] and not m["is_percent"] and not m["is_year_like"]
+                }
+                for mention in claim.non_percent_mentions:
+                    mag = mention["abs_decimal"]
+                    window = claim.text[
+                        max(0, mention["start"] - 40) : min(len(claim.text), mention["end"] + 40)
+                    ]
+                    has_negative_prose = bool(_NEGATIVE_CONTEXT_RE.search(window)) or bool(
+                        _NEGATIVE_CONTEXT_RE.search(answer)
+                    )
+                    if not mention["is_negative"] and not has_negative_prose:
+                        if mag in ev_neg_mags and mag not in ev_pos_mags:
+                            flags.append(
+                                ValidationFlag(
+                                    code="SIGN_MISMATCH",
+                                    severity="error",
+                                    field="sign",
+                                    message=(
+                                        f"Answer reports {mention['raw']} positively, whereas "
+                                        f"matched evidence shows magnitude {mag} as negative."
+                                    ),
+                                    evidence_ids=target_ids,
+                                )
+                            )
+                            mismatches.append("sign")
+                            break
+                    elif mention["is_negative"] and not is_calc_q:
+                        if mag in ev_pos_mags and mag not in ev_neg_mags:
+                            flags.append(
+                                ValidationFlag(
+                                    code="SIGN_MISMATCH",
+                                    severity="error",
+                                    field="sign",
+                                    message=(
+                                        f"Answer reports {mention['raw']} negatively, whereas "
+                                        f"matched evidence shows magnitude {mag} as positive."
+                                    ),
+                                    evidence_ids=target_ids,
+                                )
+                            )
+                            mismatches.append("sign")
+                            break
+
+            # 4. Context-scoped numeric value grounding check
+            if (
+                evidence_text
+                and not is_calc_q
+                and not has_explicit_conversion
+                and candidates
+            ):
+                cand_mags = {
+                    m["abs_decimal"]
+                    for rec in candidates
+                    for m in rec.mentions
+                    if not m["is_year_like"]
+                }
+                if cand_mags and claim_mags and not claim_mags.intersection(cand_mags):
+                    if claim_mags.intersection(ev_all_mags):
+                        flags.append(
+                            ValidationFlag(
+                                code="VALUE_CONTEXT_MISMATCH",
+                                severity="error",
+                                field="value",
+                                message=(
+                                    f"Answer numeric value(s) {sorted(str(v) for v in claim_mags)} "
+                                    f"do not match the evidence context for period(s) "
+                                    f"{list(claim.periods) or q_single_periods}."
+                                ),
+                                evidence_ids=_dedupe_preserve(
+                                    [rec.evidence_id for rec in candidates]
+                                )
+                                or scope_ids,
+                            )
+                        )
+                        mismatches.append("value")
+                    else:
+                        flags.append(
+                            ValidationFlag(
+                                code="UNGROUNDED_NUMERIC_VALUE",
+                                severity="warning",
+                                field="grounding",
+                                message=(
+                                    "None of the answer's reported non-percentage numbers match "
+                                    "values found in the cited evidence text."
+                                ),
+                                evidence_ids=target_ids,
+                            )
+                        )
+                        mismatches.append("grounding")
+    else:
+        # Fallback when answer contains no non-percentage numeric values (e.g., currency/scale text-only).
+        expected_currencies = _dedupe_preserve(question_currencies + evidence_currencies)
+        if currency_applicable and expected_currencies and answer_currencies:
             unexpected = [c for c in answer_currencies if c not in expected_currencies]
             if unexpected:
                 flags.append(
@@ -305,99 +1021,7 @@ def validate_financial_answer(
                 )
                 mismatches.append("currency")
 
-    # 2. Scale check
-    expected_scales = list(dict.fromkeys(question_scales + evidence_scales))
-    scale_applicable = bool(non_percent_numbers) and (
-        bool(question_scales)
-        or bool(answer_scales)
-        or (bool(evidence_scales) and is_monetary_question)
-    )
-    if scale_applicable:
-        if expected_scales and not answer_scales:
-            flags.append(
-                ValidationFlag(
-                    code="MISSING_SCALE",
-                    severity="error",
-                    field="scale",
-                    message=(
-                        f"Answer omits scale; evidence/question indicates {expected_scales}."
-                    ),
-                    evidence_ids=scope_ids,
-                )
-            )
-            missing_fields.append("scale")
-        elif expected_scales and answer_scales:
-            unexpected_scales = [s for s in answer_scales if s not in expected_scales]
-            if unexpected_scales and not _EXPLICIT_CONVERSION_RE.search(answer):
-                flags.append(
-                    ValidationFlag(
-                        code="SCALE_MISMATCH",
-                        severity="error",
-                        field="scale",
-                        message=(
-                            f"Answer scale {unexpected_scales} conflicts with "
-                            f"evidence/question scales {expected_scales} without explicit conversion."
-                        ),
-                        evidence_ids=scope_ids,
-                    )
-                )
-                mismatches.append("scale")
-
-    # 3. Sign check
-    if evidence_mentions and non_percent_numbers:
-        ev_neg_mags = {
-            m["abs_decimal"]
-            for m in evidence_mentions
-            if m["is_negative"] and not m["is_percent"] and not m["is_year_like"]
-        }
-        ev_pos_mags = {
-            m["abs_decimal"]
-            for m in evidence_mentions
-            if not m["is_negative"] and not m["is_percent"] and not m["is_year_like"]
-        }
-        is_calc_q = bool(_CALCULATION_QUESTION_RE.search(question))
-        for mention in non_percent_numbers:
-            mag = mention["abs_decimal"]
-            window = answer[max(0, mention["start"] - 40) : min(len(answer), mention["end"] + 40)]
-            has_negative_prose = bool(_NEGATIVE_CONTEXT_RE.search(window))
-            if not mention["is_negative"] and not has_negative_prose:
-                if mag in ev_neg_mags and mag not in ev_pos_mags:
-                    flags.append(
-                        ValidationFlag(
-                            code="SIGN_MISMATCH",
-                            severity="error",
-                            field="sign",
-                            message=(
-                                f"Answer reports {mention['raw']} positively, whereas cited "
-                                f"evidence shows magnitude {mag} as negative."
-                            ),
-                            evidence_ids=scope_ids,
-                        )
-                    )
-                    mismatches.append("sign")
-                    break
-            elif mention["is_negative"] and not is_calc_q:
-                if mag in ev_pos_mags and mag not in ev_neg_mags:
-                    flags.append(
-                        ValidationFlag(
-                            code="SIGN_MISMATCH",
-                            severity="error",
-                            field="sign",
-                            message=(
-                                f"Answer reports {mention['raw']} negatively, whereas cited "
-                                f"evidence shows magnitude {mag} as positive."
-                            ),
-                            evidence_ids=scope_ids,
-                        )
-                    )
-                    mismatches.append("sign")
-                    break
-
     # 4. Period check
-    ev_single_periods = _non_range_periods(evidence_periods)
-    q_single_periods = _non_range_periods(question_periods)
-    a_single_periods = _non_range_periods(answer_periods)
-
     if evidence_text and q_single_periods:
         missing_q_periods = [p for p in q_single_periods if p not in ev_single_periods]
         if missing_q_periods:
@@ -431,6 +1055,24 @@ def validate_financial_answer(
                 )
             )
             mismatches.append("period")
+        elif (
+            q_single_periods
+            and set(q_single_periods).issubset(ev_single_periods)
+            and not set(q_single_periods).intersection(a_single_periods)
+        ):
+            flags.append(
+                ValidationFlag(
+                    code="PERIOD_MISMATCH",
+                    severity="error",
+                    field="period",
+                    message=(
+                        f"Answer cites period(s) {a_single_periods} instead of "
+                        f"requested period(s) {q_single_periods}."
+                    ),
+                    evidence_ids=scope_ids,
+                )
+            )
+            mismatches.append("period")
 
     if _PERIOD_ASK_RE.search(question) and not answer_periods and not _MONTH_NAME_RE.search(answer):
         flags.append(
@@ -444,7 +1086,7 @@ def validate_financial_answer(
         )
         missing_fields.append("period")
 
-    # 5. Requested fields & numeric grounding
+    # 5. Requested fields & dual-unit checks
     for req_field in requested_fields or []:
         if not _field_present_in_answer(req_field, answer):
             flags.append(
@@ -473,10 +1115,13 @@ def validate_financial_answer(
         )
         missing_fields.append("dual_units")
 
-    if evidence_text and non_percent_numbers and not _CALCULATION_QUESTION_RE.search(question):
-        ev_all_mags = {
-            m["abs_decimal"] for m in evidence_mentions if not m["is_year_like"]
-        }
+    if (
+        evidence_text
+        and non_percent_numbers
+        and not is_calc_q
+        and not has_explicit_conversion
+        and not evidence_contexts
+    ):
         ans_mags = {m["abs_decimal"] for m in non_percent_numbers}
         if ev_all_mags and ans_mags and not ans_mags.intersection(ev_all_mags):
             flags.append(
@@ -493,7 +1138,15 @@ def validate_financial_answer(
             )
             mismatches.append("grounding")
 
-    passed = len(flags) == 0
+    deduped_flags: list[ValidationFlag] = []
+    seen_flag_keys: set[tuple[str, str, str]] = set()
+    for flag in flags:
+        key = (flag.code, flag.field, flag.message)
+        if key not in seen_flag_keys:
+            seen_flag_keys.add(key)
+            deduped_flags.append(flag)
+
+    passed = len(deduped_flags) == 0
     return ValidationReport(
         enabled=True,
         status="passed" if passed else "flagged",
@@ -505,6 +1158,8 @@ def validate_financial_answer(
             "currencies": evidence_currencies,
             "scales": evidence_scales,
             "periods": evidence_periods,
+            "contexts": [rec.to_dict() for rec in evidence_contexts],
+            "ambiguous": ambiguous_detected,
         },
         detected_answer_fields={
             "currencies": answer_currencies,
@@ -512,7 +1167,7 @@ def validate_financial_answer(
             "periods": answer_periods,
             "numeric_values": [m["raw"] for m in answer_mentions if not m["is_year_like"]],
         },
-        flags=flags,
+        flags=deduped_flags,
         missing_fields=list(dict.fromkeys(missing_fields)),
         mismatches=list(dict.fromkeys(mismatches)),
     )

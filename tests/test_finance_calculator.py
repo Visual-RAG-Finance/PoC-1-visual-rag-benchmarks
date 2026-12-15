@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from decimal import ROUND_HALF_EVEN, ROUND_HALF_UP, Decimal
 
+import pytest
+
 from src.finance.calculator import (
     FinancialOperand,
     calculate,
@@ -13,6 +15,7 @@ from src.finance.calculator import (
     compute_sum,
     compute_variance,
 )
+from src.finance.types import parse_signed_decimal
 
 
 def _evidence_map() -> dict[str, dict]:
@@ -166,3 +169,85 @@ def test_rejects_float_and_bool_inputs_and_respects_disabled_toggle() -> None:
     assert disabled.ok is None
     assert disabled.status == "disabled"
     assert disabled.result is None
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("1,000", Decimal("1000")),
+        ("12,345", Decimal("12345")),
+        ("1,234,567.89", Decimal("1234567.89")),
+        ("1000", Decimal("1000")),
+        ("0", Decimal("0")),
+        ("0.25", Decimal("0.25")),
+        ("(565)", Decimal("-565")),
+        ("(1,000)", Decimal("-1000")),
+        ("(1,234.56)", Decimal("-1234.56")),
+        ("-1,000", Decimal("-1000")),
+        ("+1,000", Decimal("1000")),
+        ("\u22121,000", Decimal("-1000")),
+    ],
+)
+def test_parse_signed_decimal_accepts_valid_english_grouping(
+    raw: str, expected: Decimal
+) -> None:
+    assert parse_signed_decimal(raw) == expected
+
+
+def test_parse_signed_decimal_accepts_percent_when_enabled() -> None:
+    assert parse_signed_decimal("1,000.5%", allow_percent=True) == Decimal("1000.5")
+    assert parse_signed_decimal("(12.5%)", allow_percent=True) == Decimal("-12.5")
+
+
+@pytest.mark.parametrize(
+    "malformed",
+    [
+        "1,2",
+        "12,34",
+        "1,23",
+        "1234,567",
+        "1,000,00",
+        "1,000,",
+        ",100",
+        "1,,000",
+        "1.2,3",
+        "1,000.2,3",
+        "1.000,50",
+        "1 000",
+        "1_000",
+        "(-565)",
+        "(+565)",
+    ],
+)
+def test_parse_signed_decimal_rejects_malformed_grouping_and_alternative_formats(
+    malformed: str,
+) -> None:
+    with pytest.raises(ValueError):
+        parse_signed_decimal(malformed)
+
+
+def test_calculator_produces_auditable_rejection_for_malformed_numeric_operands() -> None:
+    ev = _evidence_map()
+    bad_a = FinancialOperand("rev_2024", "1,2", "USD", "millions", "2024", "E1")
+    bad_b = FinancialOperand("rev_2023", "12,34", "USD", "millions", "2023", "E2")
+
+    diff = compute_difference(bad_a, bad_b, evidence_map=ev)
+    assert diff.ok is False
+    assert diff.status == "rejected"
+    assert diff.result is None
+    assert diff.unrounded_result is None
+    assert diff.substituted_formula is None
+    assert [err.code for err in diff.errors] == ["INVALID_VALUE", "INVALID_VALUE"]
+    assert [err.operand_names for err in diff.errors] == [["rev_2024"], ["rev_2023"]]
+    assert diff.signed_inputs[0]["raw_value"] == "1,2"
+    assert diff.signed_inputs[0]["signed_decimal"] is None
+    assert diff.signed_inputs[1]["raw_value"] == "12,34"
+    assert diff.signed_inputs[1]["signed_decimal"] is None
+    assert diff.evidence_ids == ["E1", "E2"]
+    assert len(diff.resolved_citations) == 2
+
+    alt_fmt = FinancialOperand("rev_eu", "1.000,50", "EUR", "millions", "2024", "E1")
+    sum_res = compute_sum([alt_fmt])
+    assert sum_res.ok is False
+    assert sum_res.status == "rejected"
+    assert sum_res.errors[0].code == "INVALID_VALUE"

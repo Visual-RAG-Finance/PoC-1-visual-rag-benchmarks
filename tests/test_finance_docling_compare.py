@@ -179,3 +179,260 @@ def test_manifest_checksum_and_cli_outputs_with_disabled_toggle(
     assert report["enabled"] is False
     assert report["status"] == "disabled"
     assert "disabled" in md
+
+
+def _make_scanned_pdf(pdf_path: Path) -> None:
+    import pymupdf
+
+    pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 20, 20), 0)
+    pix.clear_with(255)
+    png_bytes = pix.tobytes("png")
+    with pymupdf.open() as pdf:
+        page = pdf.new_page(width=200, height=200)
+        page.insert_image(pymupdf.Rect(10, 10, 190, 190), stream=png_bytes)
+        pdf.save(pdf_path)
+
+
+def test_extract_current_page_ocr_parity_available_missing_and_invalid_resources(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import pymupdf
+
+    scanned_pdf = tmp_path / "scanned.pdf"
+    _make_scanned_pdf(scanned_pdf)
+
+    # 1. Missing tessdata completely blocks OCR instead of silently returning empty text as route=image.
+    with pytest.raises(RuntimeError, match="OCR blocked"):
+        e3.extract_current_page(scanned_pdf, 1, tessdata=None)
+
+    missing_dir = tmp_path / "missing_tessdata"
+    with pytest.raises(RuntimeError, match="OCR blocked"):
+        e3.extract_current_page(scanned_pdf, 1, tessdata=missing_dir)
+
+    empty_dir = tmp_path / "empty_tessdata"
+    empty_dir.mkdir()
+    with pytest.raises(RuntimeError, match="OCR blocked"):
+        e3.extract_current_page(scanned_pdf, 1, tessdata=empty_dir)
+
+    # 2. Invalid/corrupted or checksum-mismatched tessdata blocks comparison.
+    tess_dir = tmp_path / "tessdata"
+    tess_dir.mkdir()
+    trained = tess_dir / "eng.traineddata"
+    trained.write_bytes(b"")
+    with pytest.raises(RuntimeError, match="OCR blocked"):
+        e3.extract_current_page(scanned_pdf, 1, tessdata=tess_dir, expected_ocr_sha256=None)
+
+    trained.write_bytes(b"valid-test-traineddata-bytes")
+    trained_sha = hashlib.sha256(trained.read_bytes()).hexdigest()
+    with pytest.raises(RuntimeError, match="checksum"):
+        e3.extract_current_page(scanned_pdf, 1, tessdata=tess_dir)
+
+    file_not_dir = tmp_path / "not_a_dir"
+    file_not_dir.write_text("x", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="OCR blocked"):
+        e3.extract_current_page(scanned_pdf, 1, tessdata=file_not_dir)
+
+    # 3. Available valid OCR resource runs with exact baseline settings (eng, dpi=180, full=True).
+    ocr_calls: list[dict[str, object]] = []
+    real_open = pymupdf.open
+
+    class FakePage:
+        def __init__(self, real_page: object) -> None:
+            self._real_page = real_page
+
+        def get_images(self) -> list[object]:
+            return self._real_page.get_images()
+
+        def get_textpage_ocr(self, **kwargs: object) -> str:
+            ocr_calls.append(dict(kwargs))
+            return "fake-ocr-layer"
+
+        def get_text(self, mode: str, *, textpage: object = None, sort: bool = False) -> str:
+            if textpage == "fake-ocr-layer":
+                return "2024 Revenue USD 10 million"
+            return self._real_page.get_text(mode, sort=sort)
+
+    class FakeDoc:
+        def __init__(self, path: Path) -> None:
+            self._doc = real_open(path)
+
+        def __enter__(self) -> FakeDoc:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            self._doc.close()
+
+        def __getitem__(self, idx: int) -> FakePage:
+            return FakePage(self._doc[idx])
+
+    monkeypatch.setattr(pymupdf, "open", lambda path: FakeDoc(Path(path)))
+    cur = e3.extract_current_page(
+        scanned_pdf,
+        1,
+        input_dir=tmp_path,
+        expected_ocr_sha256=trained_sha,
+    )
+    assert ocr_calls == [
+        {
+            "language": "eng",
+            "dpi": 180,
+            "full": True,
+            "tessdata": str(tess_dir.resolve()),
+        }
+    ]
+    assert cur["route"] == "image"
+    assert cur["ocr_triggered"] is True
+    assert cur["ocr_ran"] is True
+    assert cur["ocr_traineddata_sha256"] == trained_sha
+    assert "2024 Revenue USD 10 million" in cur["text"]
+
+    # 4. Runtime OCR engine failure blocks comparison explicitly.
+    class BrokenPage(FakePage):
+        def get_textpage_ocr(self, **kwargs: object) -> str:
+            raise RuntimeError("corrupt tessdata engine error")
+
+    class BrokenDoc(FakeDoc):
+        def __getitem__(self, idx: int) -> BrokenPage:
+            return BrokenPage(self._doc[idx])
+
+    monkeypatch.setattr(pymupdf, "open", lambda path: BrokenDoc(Path(path)))
+    with pytest.raises(RuntimeError, match="OCR execution failed"):
+        e3.extract_current_page(
+            scanned_pdf,
+            1,
+            tessdata=tess_dir,
+            expected_ocr_sha256=trained_sha,
+        )
+
+
+def test_digital_page_records_ocr_did_not_run(tmp_path: Path) -> None:
+    import pymupdf
+
+    pdf_path = tmp_path / "digital.pdf"
+    with pymupdf.open() as pdf:
+        page = pdf.new_page()
+        words = " ".join(f"word{i}" for i in range(40))
+        page.insert_text((36, 36), f"2024 Financial Statements USD millions\n{words}")
+        pdf.save(pdf_path)
+
+    cur = e3.extract_current_page(pdf_path, 1)
+    assert cur["route"] == "text"
+    assert cur["ocr_triggered"] is False
+    assert cur["ocr_ran"] is False
+    assert cur["ocr_traineddata_sha256"] is None
+
+
+def test_compare_manifest_pages_blocks_missing_ocr_and_path_traversal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pdfs_dir = tmp_path / "pdfs"
+    pdfs_dir.mkdir()
+    scanned_pdf = pdfs_dir / "scan.pdf"
+    _make_scanned_pdf(scanned_pdf)
+    pdf_sha = hashlib.sha256(scanned_pdf.read_bytes()).hexdigest()
+
+    manifest_path = tmp_path / "manifest.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "documents": [
+                    {"id": "scan-doc", "file": "pdfs/scan.pdf", "sha256": pdf_sha},
+                    {"id": "escape-doc", "file": "../outside.pdf", "sha256": pdf_sha},
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="outside"):
+        e3.compare_manifest_pages(manifest_path, tmp_path, [("escape-doc", 1)])
+
+    monkeypatch.setattr(e3, "build_docling_converter", lambda artifacts_path=None: (object(), "2.156.0"))
+    out_dir = tmp_path / "out"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "docling_compare",
+            "--manifest",
+            str(manifest_path),
+            "--input-dir",
+            str(tmp_path),
+            "--pages",
+            "scan-doc:1",
+            "--output-dir",
+            str(out_dir),
+        ],
+    )
+    with pytest.raises(SystemExit) as exc_info:
+        e3.main()
+    assert exc_info.value.code == 1
+
+
+def test_financial_table_alignment_detects_swapped_values_and_displaced_columns() -> None:
+    current_text = "Revenue 10\nCost 20"
+    correct_md = "| Item | Amount |\n| --- | ---: |\n| Revenue | 10 |\n| Cost | 20 |"
+    swapped_md = "| Item | Amount |\n| --- | ---: |\n| Revenue | 20 |\n| Cost | 10 |"
+
+    aligned = e3.compare_page_texts("doc", 1, current_text, correct_md)
+    assert aligned["semantic_table_alignment"]["status"] == "aligned"
+    assert aligned["semantic_table_alignment"]["semantic_alignment_ratio"] == 1.0
+    assert aligned["semantic_table_alignment"]["swapped_values"] == []
+    assert aligned["semantic_table_alignment"]["displaced_columns"] == []
+
+    swapped = e3.compare_page_texts("doc", 1, current_text, swapped_md)
+    sem_swap = swapped["semantic_table_alignment"]
+    assert sem_swap["status"] == "misaligned"
+    assert sem_swap["semantic_alignment_ratio"] == 0.0
+    assert len(sem_swap["swapped_values"]) >= 1
+    # Plain text swapped check also caught
+    swapped_plain = e3.compare_page_texts("doc", 1, "Revenue 10\nCost 20", "Revenue 20\nCost 10")
+    assert swapped_plain["semantic_table_alignment"]["status"] == "misaligned"
+    assert len(swapped_plain["semantic_table_alignment"]["swapped_values"]) >= 1
+
+    # Displaced columns: Markdown table has perfect 1.0 structural pipe ratio, but values shifted right.
+    multi_col_current = "Line Item   2024   2023\nRevenue   10   20\nCost   5   8"
+    shifted_md = (
+        "| Line Item | 2024 | 2023 | 2022 |\n"
+        "| --- | ---: | ---: | ---: |\n"
+        "| Revenue | | 10 | 20 |\n"
+        "| Cost | | 5 | 8 |\n"
+    )
+    displaced = e3.compare_page_texts("doc", 2, multi_col_current, shifted_md)
+    assert displaced["structural_consistency"]["docling_mean_row_alignment_ratio"] == 1.0
+    sem_disp = displaced["semantic_table_alignment"]
+    assert sem_disp["status"] == "misaligned"
+    assert sem_disp["semantic_alignment_ratio"] == 0.0
+    assert len(sem_disp["displaced_columns"]) >= 2
+
+
+def test_financial_table_alignment_reports_unassessable_explicitly() -> None:
+    scrambled_current = "Statement of Operations\n2024\n2023\n3,820,000\n(565)"
+    clean_docling = (
+        "| Line Item | 2024 | 2023 |\n"
+        "| --- | ---: | ---: |\n"
+        "| Total revenues | 3,820,000 | 2,450,000 |\n"
+    )
+    unassessable = e3.compare_page_texts("doc", 6, scrambled_current, clean_docling)
+    sem = unassessable["semantic_table_alignment"]
+    assert sem["status"] == "unassessable"
+    assert sem["semantic_alignment_ratio"] is None
+    assert sem["unassessable_reason"] == "current_lacks_row_value_relations"
+
+    disjoint = e3.compare_page_texts(
+        "doc",
+        7,
+        "Assets 100\nLiabilities 40",
+        "| Line Item | Amount |\n| --- | ---: |\n| Revenue | 100 |\n| Cost | 40 |",
+    )
+    assert disjoint["semantic_table_alignment"]["status"] == "unassessable"
+    assert disjoint["semantic_table_alignment"]["unassessable_reason"] == "no_shared_row_labels"
+
+    duplicate_rows = e3.compare_page_texts(
+        "doc",
+        8,
+        "Revenue 10\nRevenue 20",
+        "| Line Item | Amount |\n| --- | ---: |\n| Revenue | 10 |\n| Revenue | 20 |",
+    )
+    assert duplicate_rows["semantic_table_alignment"]["status"] == "unassessable"
+    assert duplicate_rows["semantic_table_alignment"]["unassessable_reason"] == "ambiguous_duplicate_row_labels"

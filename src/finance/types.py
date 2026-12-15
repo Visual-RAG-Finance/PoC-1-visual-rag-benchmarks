@@ -121,6 +121,7 @@ _QUARTER_FIRST_RE = re.compile(r"\bQ([1-4])\s*['’\-]?\s*((?:19|20)?\d{2})\b", 
 _QUARTER_NUM_FIRST_RE = re.compile(r"\b([1-4])Q\s*['’\-]?\s*((?:19|20)?\d{2})\b", re.IGNORECASE)
 _FY_RE = re.compile(r"\bFY\s*['’\-]?\s*((?:19|20)?\d{2})\b", re.IGNORECASE)
 _YEAR_RE = re.compile(r"(?<![\d.,])(19\d{2}|20\d{2})(?!\d)")
+_STRICT_UNSIGNED_DECIMAL_RE = re.compile(r"(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?")
 
 
 @dataclass(frozen=True)
@@ -342,11 +343,14 @@ def parse_signed_decimal(
         negative = True
         token = token[1:].strip()
     elif token.startswith("+"):
+        if negative:
+            raise ValueError(f"Conflicting sign markers in {raw!r}")
         token = token[1:].strip()
 
-    token = token.replace(",", "")
-    if not re.fullmatch(r"\d+(?:\.\d+)?", token):
+    if not _STRICT_UNSIGNED_DECIMAL_RE.fullmatch(token):
         raise ValueError(f"Invalid numeric value: {raw!r}")
+
+    token = token.replace(",", "")
 
     try:
         value = Decimal(token)

@@ -42,10 +42,13 @@ _DOCLING_EXPORTS = {
     "build_docling_converter",
     "compare_manifest_pages",
     "compare_page_texts",
+    "compare_table_alignment",
     "extract_current_page",
     "extract_docling_page",
+    "extract_table_relations",
     "parse_markdown_tables",
     "render_comparison_markdown",
+    "resolve_ocr_resources",
 }
 
 
@@ -73,6 +76,7 @@ __all__ = [
     "calculate",
     "compare_manifest_pages",
     "compare_page_texts",
+    "compare_table_alignment",
     "compute_difference",
     "compute_percentage_change",
     "compute_ratio",
@@ -84,6 +88,7 @@ __all__ = [
     "extract_numeric_mentions",
     "extract_periods",
     "extract_scales",
+    "extract_table_relations",
     "normalize_currency",
     "normalize_evidence_map",
     "normalize_period",
@@ -91,5 +96,6 @@ __all__ = [
     "parse_markdown_tables",
     "parse_signed_decimal",
     "render_comparison_markdown",
+    "resolve_ocr_resources",
     "validate_financial_answer",
 ]
