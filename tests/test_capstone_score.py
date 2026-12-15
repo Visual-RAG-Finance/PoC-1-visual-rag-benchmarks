@@ -57,14 +57,31 @@ def test_duplicate_candidates_do_not_inflate_recall():
     assert module().retrieval_metrics(questions, records)['page_recall_at_5'] == 0.25
 
 
-def test_cli_outputs_blank_human_scores_even_when_runner_says_answered(tmp_path, monkeypatch):
-    score = module()
+@pytest.fixture
+def tiny_capstone(tmp_path, monkeypatch):
     questions, records = sample()
+    documents = [{'source': name, 'pages': {'text': 10}} for name in ('a', 'b')]
+    for q in questions:
+        q['question'] = f"Question {q['id']}?"
+    manifest = {
+        'expected_total_pages': 20,
+        'documents': [{'id': d['source']} for d in documents],
+        'questions': [{'id': q['id'], 'question': q['question']} for q in questions],
+    }
+    (tmp_path / 'suites').mkdir()
+    (tmp_path / 'suites/capstone.json').write_text(json.dumps(manifest))
+    monkeypatch.setattr(module(), 'DATA_DIR', tmp_path)
+    return questions, records, documents
+
+
+def test_answered_status_leaves_human_scores_blank(tmp_path, monkeypatch, tiny_capstone):
+    score = module()
+    questions, records, documents = tiny_capstone
     reference = tmp_path / 'questions.json'
     reference.write_text(json.dumps(questions))
     response = tmp_path / 'responses.jsonl'
     rows = [{'type': 'index', 'top_k': 5, 'answer_mode': 'text',
-             'retrieve_only': False, 'documents': []}]
+             'retrieve_only': False, 'documents': documents}]
     rows += [{'type': 'query', 'status': 'answered', 'answer': 'possibly wrong', **r}
              for r in records]
     response.write_text('\n'.join(json.dumps(row) for row in rows))
@@ -83,14 +100,14 @@ def test_cli_outputs_blank_human_scores_even_when_runner_says_answered(tmp_path,
     assert score.main() == 1
 
 
-def test_retrieval_only_cli_does_not_create_a_qa_ledger(tmp_path, monkeypatch):
+def test_retrieval_only_cli_does_not_create_a_qa_ledger(tmp_path, monkeypatch, tiny_capstone):
     score = module()
-    questions, records = sample()
+    questions, records, documents = tiny_capstone
     reference = tmp_path / 'questions.json'
     reference.write_text(json.dumps(questions))
     response = tmp_path / 'responses.jsonl'
     rows = [{'type': 'index', 'top_k': 5, 'answer_mode': 'auto',
-             'retrieve_only': True, 'documents': []}]
+             'retrieve_only': True, 'documents': documents}]
     rows += [{'type': 'query', 'status': 'retrieved', **r} for r in records]
     response.write_text('\n'.join(json.dumps(row) for row in rows))
     destination = tmp_path / 'review'
@@ -102,3 +119,32 @@ def test_retrieval_only_cli_does_not_create_a_qa_ledger(tmp_path, monkeypatch):
     assert not (destination / 'qa-review.csv').exists()
     assert json.loads((destination / 'retrieval-metrics.json').read_bytes())[
         'qa_scoring'] == 'not_applicable_retrieval_only'
+
+
+@pytest.mark.parametrize('change', ['question', 'document', 'page', 'valid', 'default'])
+def test_legacy_capstone_scoring_checks_reference_pack(tmp_path, monkeypatch, change):
+    score = module()
+    responses = (score.DATA_DIR.parent / 'evidence' /
+                 '20261211T063128Z-capstone-b9sp9eiy' / 'responses.jsonl')
+    output = tmp_path / 'scores'
+    argv = ['score', '--responses', str(responses), '--retrieve-only', '--output-dir', str(output)]
+    if change != 'default':
+        key = json.loads((score.DATA_DIR / 'questions.json').read_bytes())
+        if change == 'question':
+            key[0]['question'] = 'A different question with the same Q01 ID?'
+        elif change == 'document':
+            key[0]['expected_page_ids'] = ['other::p1']
+        elif change == 'page':
+            key[0]['expected_page_ids'] = ['2025032701037::p72']
+        path = tmp_path / 'review-key.json'
+        path.write_text(json.dumps(key[::-1]))
+        argv.extend(['--questions', str(path)])
+    monkeypatch.setattr(sys, 'argv', argv)
+    if change in ('valid', 'default'):
+        assert score.main() == 0
+        metrics = json.loads((output / 'retrieval-metrics.json').read_bytes())['retrieval']
+        assert metrics['answerable_count'] == 20
+        assert metrics['hit_at_5'] == 0.9
+    else:
+        assert score.main() == 1
+        assert not output.exists()

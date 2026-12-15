@@ -550,6 +550,7 @@ def evidence_for(
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input-dir", type=Path, default=Path(__file__).resolve().parent)
+    parser.add_argument("--manifest-sha256")
     parser.add_argument("--manifest", type=Path, help="Use a separate question and PDF manifest.")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--retrieve-only", action="store_true")
@@ -569,7 +570,10 @@ def main() -> None:
     if args.image_num_ctx != 8192 and (args.answer_mode != "image" or args.retrieve_only):
         parser.error("Custom image context requires image answer mode with model calls.")
     root = args.input_dir.resolve()
-    manifest = json.loads((args.manifest or root / "inputs.json").read_bytes())
+    raw = (args.manifest or root / "inputs.json").read_bytes()
+    if args.manifest_sha256 and hashlib.sha256(raw).hexdigest() != args.manifest_sha256:
+        parser.error("Manifest changed after verification.")
+    manifest = json.loads(raw)
     questions = [case for case in manifest["questions"] if not args.case or case["id"] == args.case]
     if not questions:
         parser.error(f"Unknown question ID: {args.case}")
@@ -582,7 +586,8 @@ def main() -> None:
         try:
             index = index_pdfs(database, manifest["documents"], root)
             validate_page_total(manifest, index)
-            output.write(json.dumps({"type": "index", "documents": index,
+            provenance = {"manifest_sha256": args.manifest_sha256} if args.manifest_sha256 else {}
+            output.write(json.dumps({"type": "index", "documents": index, **provenance,
                                      "top_k": args.top_k, "answer_mode": args.answer_mode,
                                      "retrieve_only": args.retrieve_only,
                                      "image_num_ctx": args.image_num_ctx}) + "\n")
