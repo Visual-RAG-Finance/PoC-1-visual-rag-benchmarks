@@ -86,8 +86,9 @@ def parse_prompt_evidence_bodies(prompt: str) -> dict[str, str]:
 
 
 def extract_question_from_prompt(prompt: str) -> str:
-    """Recover the question string from a saved prompt when available."""
-    match = PROMPT_QUESTION_RE.search(prompt)
+    """Recover the question string from a saved prompt header when available."""
+    header = re.split(r"\n\nEvidence ID:|\n+Image 1:", prompt, maxsplit=1)[0]
+    match = PROMPT_QUESTION_RE.search(header)
     return match.group(1).strip() if match else ""
 
 
@@ -199,6 +200,117 @@ def _non_model_verdict(
     }
 
 
+def _validate_query_identities(
+    queries: list[dict[str, Any]],
+    questions_by_id: dict[str, str],
+    manifest_doc_ids: set[str],
+) -> dict[str, Any]:
+    """Validate every available question source and document membership upfront.
+
+    When both ``row["question"]`` and a recoverable prompt question exist, BOTH
+    are validated against the runtime manifest so conflicting sources are
+    rejected before claim verification or any model invocation.
+    """
+    question_verified_cases: list[str] = []
+    question_unverified_cases: list[str] = []
+    question_sources_by_case: dict[str, list[str]] = {}
+
+    for row in queries:
+        case_id = row["case_id"]
+        expected_norm = _normalize_question_text(questions_by_id[case_id])
+
+        raw_saved_question = row.get("question")
+        if raw_saved_question is not None and not isinstance(raw_saved_question, str):
+            raise ValueError(f"Invalid non-string question field for {case_id}.")
+        saved_question = (
+            raw_saved_question.strip()
+            if isinstance(raw_saved_question, str) and raw_saved_question.strip()
+            else ""
+        )
+        prompt_question = extract_question_from_prompt(str(row.get("prompt") or ""))
+
+        verified_sources: list[str] = []
+        if saved_question:
+            if _normalize_question_text(saved_question) != expected_norm:
+                raise ValueError(
+                    f"Question text mismatch for {case_id} (saved question field): "
+                    "saved response does not match the runtime manifest."
+                )
+            verified_sources.append("saved_question")
+        if prompt_question:
+            if _normalize_question_text(prompt_question) != expected_norm:
+                raise ValueError(
+                    f"Question text mismatch for {case_id} (prompt question): "
+                    "saved prompt does not match the runtime manifest."
+                )
+            verified_sources.append("prompt_question")
+
+        if verified_sources:
+            question_verified_cases.append(case_id)
+        else:
+            question_unverified_cases.append(case_id)
+        question_sources_by_case[case_id] = verified_sources
+
+        if manifest_doc_ids:
+            for item in (row.get("selected_evidence") or []) + (row.get("candidates") or []):
+                if isinstance(item, dict) and isinstance(item.get("source"), str):
+                    if item["source"] not in manifest_doc_ids:
+                        raise ValueError(
+                            f"Document source {item['source']!r} in {case_id} does not belong "
+                            "to the runtime manifest."
+                        )
+
+    return {
+        "all_questions_verified": bool(queries) and not question_unverified_cases,
+        "question_verified_cases": question_verified_cases,
+        "question_unverified_cases": question_unverified_cases,
+        "question_sources_by_case": question_sources_by_case,
+    }
+
+
+def _apply_question_verification(
+    dataset_identity: dict[str, Any],
+    question_verification: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Combine independent manifest, document, and question verification states."""
+    manifest_hash_verified = bool(dataset_identity.get("manifest_hash_verified"))
+    documents_verified = bool(dataset_identity.get("documents_verified"))
+    questions_verified = bool(
+        question_verification and question_verification.get("all_questions_verified")
+    )
+    verified_via = list(dataset_identity.get("verified_via") or [])
+    if questions_verified and "query_questions" not in verified_via:
+        verified_via.append("query_questions")
+
+    if manifest_hash_verified:
+        status = "verified_manifest_hash"
+    elif documents_verified and questions_verified:
+        status = "verified_documents_and_questions"
+    elif documents_verified:
+        status = "verified_documents_only"
+    else:
+        status = "unverified"
+
+    return {
+        **dataset_identity,
+        "status": status,
+        "verified_via": verified_via,
+        "manifest_hash_verified": manifest_hash_verified,
+        "documents_verified": documents_verified,
+        "questions_verified": questions_verified,
+        "question_verified_cases": list(
+            question_verification.get("question_verified_cases", [])
+            if question_verification
+            else []
+        ),
+        "question_unverified_cases": list(
+            question_verification.get("question_unverified_cases", [])
+            if question_verification
+            else []
+        ),
+    }
+
+
 def _validate_dataset_identity(
     *,
     responses_path: Path,
@@ -209,6 +321,7 @@ def _validate_dataset_identity(
     suite: str,
     explicit_manifest: bool,
     run_json_path: Path | None,
+    question_verification: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Bind saved responses to the runtime manifest and sibling run metadata."""
     verified_via: list[str] = []
@@ -271,22 +384,22 @@ def _validate_dataset_identity(
         documents_matched = True
         verified_via.append("index_documents")
 
-    if "index_manifest_sha256" in verified_via or "run_json_manifest_sha256" in verified_via:
-        status = "verified_manifest_hash"
-    elif documents_matched:
-        status = "verified_documents_and_questions"
-    else:
-        status = "unverified"
-
-    return {
-        "status": status,
+    manifest_hash_verified = (
+        "index_manifest_sha256" in verified_via or "run_json_manifest_sha256" in verified_via
+    )
+    base_identity = {
+        "status": "unverified",
         "verified_via": verified_via,
+        "manifest_hash_verified": manifest_hash_verified,
+        "documents_verified": documents_matched,
+        "questions_verified": False,
         "suite": suite,
         "manifest_sha256": manifest_sha256,
         "expected_total_pages": manifest.get("expected_total_pages"),
         "document_ids": [doc["id"] for doc in manifest["documents"]],
         "source_run_json_sha256": source_run_json_sha,
     }
+    return _apply_question_verification(base_identity, question_verification)
 
 
 def run_e6_verification(
@@ -373,27 +486,10 @@ def run_e6_verification(
         raise ValueError("No matching query records found to verify.")
 
     # Validate question identity & document membership before verifying or calling Ollama.
-    for row in queries:
-        case_id = row["case_id"]
-        expected_question = questions_by_id[case_id]
-        saved_question = row.get("question")
-        if not isinstance(saved_question, str) or not saved_question.strip():
-            saved_question = extract_question_from_prompt(str(row.get("prompt") or ""))
-        if saved_question and _normalize_question_text(saved_question) != _normalize_question_text(
-            expected_question
-        ):
-            raise ValueError(
-                f"Question text mismatch for {case_id}: saved response does not match "
-                "the runtime manifest."
-            )
-        if manifest_doc_ids:
-            for item in (row.get("selected_evidence") or []) + (row.get("candidates") or []):
-                if isinstance(item, dict) and isinstance(item.get("source"), str):
-                    if item["source"] not in manifest_doc_ids:
-                        raise ValueError(
-                            f"Document source {item['source']!r} in {case_id} does not belong "
-                            "to the runtime manifest."
-                        )
+    question_verification = _validate_query_identities(
+        queries, questions_by_id, manifest_doc_ids
+    )
+    dataset_identity = _apply_question_verification(dataset_identity, question_verification)
 
     corpus_pages: dict[tuple[str, int], dict[str, Any]] = {}
     input_hashes: dict[str, str] | None = None

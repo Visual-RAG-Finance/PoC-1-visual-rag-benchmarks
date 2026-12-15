@@ -776,3 +776,353 @@ def test_provenance_helpers_clean_commit_and_ollama_model_lookup(monkeypatch):
     err_info = prov.lookup_ollama_model_info("qwen3:4b")
     assert err_info["verified"] is False
     assert "connection refused" in err_info["lookup_error"]
+
+
+def test_e6_missing_question_identity_does_not_claim_questions_verified(tmp_path, monkeypatch):
+    suites_dir, _, _ = _write_synthetic_manifest(
+        tmp_path,
+        [
+            {"id": "Q01", "question": "What was total revenue in FY2024?"},
+            {"id": "Q02", "question": "What was net income in FY2024?"},
+        ],
+    )
+    monkeypatch.setattr(cli, "SUITES_DIR", suites_dir)
+
+    # Case 1a: matching document IDs in index, no manifest_sha256, and query has neither
+    # saved question text nor a recoverable prompt question.
+    no_q = tmp_path / "no_question_identity.jsonl"
+    no_q.write_text(
+        "\n".join(
+            [
+                json.dumps(
+                    {
+                        "type": "index",
+                        "documents": [{"source": "doc-1", "pages": {"text": 2, "image": 0, "blank": 0}}],
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "query",
+                        "case_id": "Q01",
+                        "status": "NOT_COVERED",
+                        "prompt": "Image 1: Evidence ID E1",
+                        "selected_evidence": [{"id": "E1", "source": "doc-1", "page": 1, "route": "image"}],
+                        "raw_response": {"message": {"content": '{"answer":"NOT_COVERED","evidence_ids":[]}'}},
+                    }
+                ),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    out_no_q = tmp_path / "out_no_q"
+    cli.run_e6_verification(
+        responses_path=no_q, suite="capstone", use_llm=False, output_dir=out_no_q
+    )
+    summary = json.loads((out_no_q / "verification-summary.json").read_text(encoding="utf-8"))
+    ident = summary["dataset_identity"]
+    assert ident["status"] == "verified_documents_only"
+    assert ident["status"] != "verified_documents_and_questions"
+    assert ident["manifest_hash_verified"] is False
+    assert ident["documents_verified"] is True
+    assert ident["questions_verified"] is False
+    assert "index_documents" in ident["verified_via"]
+    assert "query_questions" not in ident["verified_via"]
+    assert ident["question_verified_cases"] == []
+    assert ident["question_unverified_cases"] == ["Q01"]
+
+    # Case 1b: partial question coverage (Q01 has prompt question, Q02 has none) must still
+    # refuse to claim full question verification.
+    partial_q = tmp_path / "partial_question_identity.jsonl"
+    partial_q.write_text(
+        "\n".join(
+            [
+                json.dumps(
+                    {
+                        "type": "index",
+                        "documents": [{"source": "doc-1", "pages": {"text": 2, "image": 0, "blank": 0}}],
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "query",
+                        "case_id": "Q01",
+                        "status": "NOT_COVERED",
+                        "prompt": "Answer only.\n\nQuestion: What was total revenue in FY2024?\n\nEvidence ID: E1\nSource page text:\nBody.",
+                        "selected_evidence": [{"id": "E1", "source": "doc-1", "page": 1, "route": "text"}],
+                        "raw_response": {"message": {"content": '{"answer":"NOT_COVERED","evidence_ids":[]}'}},
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "query",
+                        "case_id": "Q02",
+                        "status": "NOT_COVERED",
+                        "selected_evidence": [{"id": "E1", "source": "doc-1", "page": 1, "route": "text"}],
+                        "raw_response": {"message": {"content": '{"answer":"NOT_COVERED","evidence_ids":[]}'}},
+                    }
+                ),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    out_partial = tmp_path / "out_partial"
+    cli.run_e6_verification(
+        responses_path=partial_q, suite="capstone", use_llm=False, output_dir=out_partial
+    )
+    p_ident = json.loads((out_partial / "verification-summary.json").read_text(encoding="utf-8"))[
+        "dataset_identity"
+    ]
+    assert p_ident["status"] == "verified_documents_only"
+    assert p_ident["documents_verified"] is True
+    assert p_ident["questions_verified"] is False
+    assert p_ident["question_verified_cases"] == ["Q01"]
+    assert p_ident["question_unverified_cases"] == ["Q02"]
+
+
+def test_e6_rejects_conflicting_saved_question_and_prompt_question_before_model_call(
+    tmp_path, monkeypatch
+):
+    import pytest
+
+    suites_dir, _, manifest_sha = _write_synthetic_manifest(
+        tmp_path,
+        [{"id": "Q01", "question": "What was Issuer One revenue in FY2024?"}],
+    )
+    monkeypatch.setattr(cli, "SUITES_DIR", suites_dir)
+
+    llm_calls: list[dict] = []
+    monkeypatch.setattr(e6, "post_chat", lambda payload, timeout=300: llm_calls.append(payload) or {})
+    monkeypatch.setattr(
+        cli,
+        "lookup_ollama_model_info",
+        lambda model: {"model": model, "digest": "c" * 64, "model_id": "c" * 12, "verified": True},
+    )
+
+    # Case 2a: row["question"] matches manifest, but saved prompt contains a different question.
+    conflict = tmp_path / "conflicting_prompt.jsonl"
+    conflict.write_text(
+        "\n".join(
+            [
+                json.dumps(
+                    {
+                        "type": "index",
+                        "manifest_sha256": manifest_sha,
+                        "documents": [{"source": "doc-1", "pages": {"text": 2}}],
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "query",
+                        "case_id": "Q01",
+                        "question": "What was Issuer One revenue in FY2024?",
+                        "status": "answered",
+                        "prompt": (
+                            "Answer only.\n\n"
+                            "Question: What was Different Company cash balance in FY2023?\n\n"
+                            "Evidence ID: E1\nSource page text:\nIssuer One revenue was $100M."
+                        ),
+                        "selected_evidence": [{"id": "E1", "source": "doc-1", "page": 1, "route": "text"}],
+                        "raw_response": {
+                            "message": {"content": '{"answer": "$100M", "evidence_ids": ["E1"]}'}
+                        },
+                    }
+                ),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="Question text mismatch"):
+        cli.run_e6_verification(
+            responses_path=conflict,
+            suite="capstone",
+            use_llm=True,
+            output_dir=tmp_path / "out_conflict",
+        )
+    assert llm_calls == []
+
+    # Case 2b: saved prompt matches manifest, but row["question"] contains a different question.
+    reverse_conflict = tmp_path / "conflicting_saved_field.jsonl"
+    reverse_conflict.write_text(
+        "\n".join(
+            [
+                json.dumps(
+                    {
+                        "type": "index",
+                        "manifest_sha256": manifest_sha,
+                        "documents": [{"source": "doc-1", "pages": {"text": 2}}],
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "query",
+                        "case_id": "Q01",
+                        "question": "What was Different Company cash balance in FY2023?",
+                        "status": "answered",
+                        "prompt": (
+                            "Answer only.\n\n"
+                            "Question: What was Issuer One revenue in FY2024?\n\n"
+                            "Evidence ID: E1\nSource page text:\nIssuer One revenue was $100M."
+                        ),
+                        "selected_evidence": [{"id": "E1", "source": "doc-1", "page": 1, "route": "text"}],
+                        "raw_response": {
+                            "message": {"content": '{"answer": "$100M", "evidence_ids": ["E1"]}'}
+                        },
+                    }
+                ),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="Question text mismatch"):
+        cli.run_e6_verification(
+            responses_path=reverse_conflict,
+            suite="capstone",
+            use_llm=True,
+            output_dir=tmp_path / "out_reverse_conflict",
+        )
+    assert llm_calls == []
+
+
+def test_e6_positive_matching_question_sources_manifest_hash_and_historical_image_evidence(
+    tmp_path, monkeypatch
+):
+    # 1. Both row["question"] and prompt question present and matching manifest (no manifest hash).
+    suites_dir, _, manifest_sha = _write_synthetic_manifest(
+        tmp_path,
+        [{"id": "Q01", "question": "What was Issuer One revenue in FY2024?"}],
+    )
+    monkeypatch.setattr(cli, "SUITES_DIR", suites_dir)
+    both_match = tmp_path / "both_match.jsonl"
+    both_match.write_text(
+        "\n".join(
+            [
+                json.dumps(
+                    {
+                        "type": "index",
+                        "documents": [{"source": "doc-1", "pages": {"text": 2, "image": 0, "blank": 0}}],
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "query",
+                        "case_id": "Q01",
+                        "question": "What was Issuer One revenue in FY2024?",
+                        "status": "NOT_COVERED",
+                        "prompt": (
+                            "Answer only.\n\n"
+                            "Question: What was Issuer One revenue in FY2024?\n\n"
+                            "Evidence ID: E1\nSource page text:\nBody."
+                        ),
+                        "selected_evidence": [{"id": "E1", "source": "doc-1", "page": 1, "route": "text"}],
+                        "raw_response": {"message": {"content": '{"answer":"NOT_COVERED","evidence_ids":[]}'}},
+                    }
+                ),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    out_both = tmp_path / "out_both"
+    cli.run_e6_verification(
+        responses_path=both_match, suite="capstone", use_llm=False, output_dir=out_both
+    )
+    both_ident = json.loads((out_both / "verification-summary.json").read_text(encoding="utf-8"))[
+        "dataset_identity"
+    ]
+    assert both_ident["status"] == "verified_documents_and_questions"
+    assert both_ident["manifest_hash_verified"] is False
+    assert both_ident["documents_verified"] is True
+    assert both_ident["questions_verified"] is True
+    assert both_ident["question_verified_cases"] == ["Q01"]
+    assert both_ident["question_unverified_cases"] == []
+    assert "index_documents" in both_ident["verified_via"]
+    assert "query_questions" in both_ident["verified_via"]
+
+    # 2. Valid manifest hash + matching docs + matching questions.
+    with_hash = tmp_path / "with_hash.jsonl"
+    with_hash.write_text(
+        "\n".join(
+            [
+                json.dumps(
+                    {
+                        "type": "index",
+                        "manifest_sha256": manifest_sha,
+                        "documents": [{"source": "doc-1", "pages": {"text": 2, "image": 0, "blank": 0}}],
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "query",
+                        "case_id": "Q01",
+                        "question": "What was Issuer One revenue in FY2024?",
+                        "status": "NOT_COVERED",
+                        "prompt": (
+                            "Answer only.\n\n"
+                            "Question: What was Issuer One revenue in FY2024?\n\n"
+                            "Evidence ID: E1\nSource page text:\nBody."
+                        ),
+                        "selected_evidence": [{"id": "E1", "source": "doc-1", "page": 1, "route": "text"}],
+                        "raw_response": {"message": {"content": '{"answer":"NOT_COVERED","evidence_ids":[]}'}},
+                    }
+                ),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    out_hash = tmp_path / "out_hash"
+    cli.run_e6_verification(
+        responses_path=with_hash, suite="capstone", use_llm=False, output_dir=out_hash
+    )
+    hash_ident = json.loads((out_hash / "verification-summary.json").read_text(encoding="utf-8"))[
+        "dataset_identity"
+    ]
+    assert hash_ident["status"] == "verified_manifest_hash"
+    assert hash_ident["manifest_hash_verified"] is True
+    assert hash_ident["documents_verified"] is True
+    assert hash_ident["questions_verified"] is True
+
+    # 3. Legitimate committed historical PR #16 image evidence (with and without sibling run.json).
+    monkeypatch.undo()
+    hist_img = Path("evidence/20261211T082222Z-capstone-0gntb5iv/responses.jsonl")
+    assert hist_img.is_file()
+
+    out_img_hist = tmp_path / "out_img_hist"
+    cli.run_e6_verification(
+        responses_path=hist_img,
+        suite="capstone",
+        cases=["Q01", "Q21"],
+        use_llm=False,
+        output_dir=out_img_hist,
+    )
+    img_ident = json.loads((out_img_hist / "verification-summary.json").read_text(encoding="utf-8"))[
+        "dataset_identity"
+    ]
+    assert img_ident["status"] == "verified_manifest_hash"
+    assert img_ident["manifest_hash_verified"] is True
+    assert img_ident["documents_verified"] is True
+    assert img_ident["questions_verified"] is True
+    assert img_ident["question_verified_cases"] == ["Q01", "Q21"]
+
+    detached_img = tmp_path / "detached_image_responses.jsonl"
+    detached_img.write_bytes(hist_img.read_bytes())
+    out_img_det = tmp_path / "out_img_det"
+    cli.run_e6_verification(
+        responses_path=detached_img,
+        suite="capstone",
+        cases=["Q01", "Q21"],
+        use_llm=False,
+        output_dir=out_img_det,
+    )
+    det_img_ident = json.loads(
+        (out_img_det / "verification-summary.json").read_text(encoding="utf-8")
+    )["dataset_identity"]
+    assert det_img_ident["status"] == "verified_documents_and_questions"
+    assert det_img_ident["manifest_hash_verified"] is False
+    assert det_img_ident["documents_verified"] is True
+    assert det_img_ident["questions_verified"] is True
+    assert det_img_ident["question_verified_cases"] == ["Q01", "Q21"]
