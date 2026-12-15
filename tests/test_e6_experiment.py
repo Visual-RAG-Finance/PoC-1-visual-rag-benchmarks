@@ -15,6 +15,27 @@ from src.retrieval import e6_experiment as cli
 def test_e6_cli_verifies_saved_text_responses_and_never_reads_questions_json(
     tmp_path, monkeypatch
 ):
+    suites_dir, _, manifest_sha = _write_synthetic_manifest(
+        tmp_path,
+        questions=[
+            {"id": "Q01", "question": "Under which accounting standard and stock code?"},
+            {"id": "Q21", "question": "What was Tesla's automotive revenue in FY2024?"},
+            {"id": "Q22", "question": "What will MSCI stock price be in FY2026?"},
+            {"id": "Q23", "question": "What was NVIDIA revenue?"},
+        ],
+        docs=[
+            {"id": "2025032701037", "issuer": "BeiGene", "file": "pdfs/b.pdf", "sha256": "1" * 64},
+            {"id": "MSC", "issuer": "MSC", "file": "pdfs/m.pdf", "sha256": "2" * 64},
+            {"id": "MSCI", "issuer": "MSCI", "file": "pdfs/i.pdf", "sha256": "3" * 64},
+        ],
+    )
+    monkeypatch.setattr(cli, "SUITES_DIR", suites_dir)
+    monkeypatch.setattr(
+        cli,
+        "lookup_ollama_model_info",
+        lambda model: {"model": model, "digest": "a" * 64, "model_id": "a" * 12, "verified": True},
+    )
+
     responses = tmp_path / "responses.jsonl"
     prompt_q01 = (
         "Answer only using the supplied pages.\n\n"
@@ -32,7 +53,7 @@ def test_e6_cli_verifies_saved_text_responses_and_never_reads_questions_json(
         "manufacturing and maintenance supply segments in the fiscal year ended August 2024."
     )
     rows = [
-        {"type": "index", "documents": []},
+        {"type": "index", "manifest_sha256": manifest_sha, "documents": []},
         {
             "type": "query",
             "case_id": "Q01",
@@ -236,6 +257,11 @@ def test_e6_cli_loads_fixed_corpus_text_for_image_mode_responses(tmp_path, monke
         }
 
     monkeypatch.setattr(e6, "post_chat", fake_chat)
+    monkeypatch.setattr(
+        cli,
+        "lookup_ollama_model_info",
+        lambda model: {"model": model, "digest": "b" * 64, "model_id": "b" * 12, "verified": True},
+    )
 
     out_dir = tmp_path / "run_e6_image"
     cli.run_e6_verification(
@@ -264,10 +290,489 @@ def test_e6_cli_rejects_missing_index_and_unknown_case(tmp_path):
 
     valid_index = tmp_path / "only_index.jsonl"
     valid_index.write_text('{"type": "index", "documents": []}\n', encoding="utf-8")
-    with pytest.raises(ValueError, match="No matching query records"):
+    with pytest.raises(ValueError, match="Unknown requested case ID"):
         cli.run_e6_verification(
             responses_path=valid_index,
             cases=["Q99"],
             use_llm=False,
             output_dir=tmp_path / "o2",
         )
+    with pytest.raises(ValueError, match="No matching query records"):
+        cli.run_e6_verification(
+            responses_path=valid_index,
+            use_llm=False,
+            output_dir=tmp_path / "o3",
+        )
+
+
+def _write_synthetic_manifest(tmp_path: Path, questions: list[dict], docs: list[dict] | None = None):
+    suites_dir = tmp_path / "suites"
+    suites_dir.mkdir(parents=True, exist_ok=True)
+    doc_list = docs if docs is not None else [
+        {
+            "id": "doc-1",
+            "issuer": "Issuer One",
+            "file": "pdfs/doc-1.pdf",
+            "sha256": "a" * 64,
+        }
+    ]
+    manifest = {
+        "expected_total_pages": 2,
+        "documents": doc_list,
+        "questions": questions,
+    }
+    manifest_path = suites_dir / "capstone.json"
+    raw = json.dumps(manifest).encode("utf-8")
+    manifest_path.write_bytes(raw)
+    return suites_dir, manifest_path, hashlib.sha256(raw).hexdigest()
+
+
+def test_e6_missing_raw_response_never_gets_exact_refusal_credit(tmp_path, monkeypatch):
+    suites_dir, _, manifest_sha = _write_synthetic_manifest(
+        tmp_path,
+        [{"id": "Q01", "question": "What was cash at end of year?"}],
+    )
+    monkeypatch.setattr(cli, "SUITES_DIR", suites_dir)
+    responses = tmp_path / "responses.jsonl"
+    rows = [
+        {
+            "type": "index",
+            "manifest_sha256": manifest_sha,
+            "documents": [{"source": "doc-1", "pages": {"text": 2, "image": 0, "blank": 0}}],
+        },
+        {
+            "type": "query",
+            "case_id": "Q01",
+            "status": "NOT_COVERED",
+            "reason": "scan_evidence_unavailable",
+        },
+    ]
+    responses.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+
+    out_dir = tmp_path / "out_missing"
+    cli.run_e6_verification(
+        responses_path=responses,
+        suite="capstone",
+        use_llm=False,
+        output_dir=out_dir,
+    )
+    record = json.loads((out_dir / "verification.jsonl").read_text(encoding="utf-8").splitlines()[0])
+    assert record["citation_id_validity"]["status"] == "missing_raw_response"
+    assert record["disposition"] == "unverifiable_missing_response"
+    assert record["disposition"] != "exact_refusal"
+    assert record["needs_human_review"] is True
+    assert record["original_runner_status"] == "NOT_COVERED"
+    assert record["original_runner_reason"] == "scan_evidence_unavailable"
+
+
+def test_e6_distinguishes_execution_failure_missing_raw_malformed_and_actual_refusal(
+    tmp_path, monkeypatch
+):
+    questions = [
+        {"id": "Q01", "question": "Question one?"},
+        {"id": "Q02", "question": "Question two?"},
+        {"id": "Q03", "question": "Question three?"},
+        {"id": "Q04", "question": "Question four?"},
+    ]
+    suites_dir, _, manifest_sha = _write_synthetic_manifest(tmp_path, questions)
+    monkeypatch.setattr(cli, "SUITES_DIR", suites_dir)
+    responses = tmp_path / "responses.jsonl"
+    rows = [
+        {
+            "type": "index",
+            "manifest_sha256": manifest_sha,
+            "documents": [{"source": "doc-1", "pages": {"text": 2, "image": 0, "blank": 0}}],
+        },
+        {
+            "type": "query",
+            "case_id": "Q01",
+            "status": "blocked",
+            "error": "Ollama connection timeout",
+        },
+        {
+            "type": "query",
+            "case_id": "Q02",
+            "status": "answered",
+            "answer": "Some answer without raw model output",
+        },
+        {
+            "type": "query",
+            "case_id": "Q03",
+            "status": "invalid_response",
+            "raw_response": {"message": {"content": 123}},
+        },
+        {
+            "type": "query",
+            "case_id": "Q04",
+            "status": "NOT_COVERED",
+            "prompt": "Answer only.\n\nQuestion: Question four?\n\nEvidence ID: E1\nSource page text:\nText.",
+            "selected_evidence": [{"id": "E1", "source": "doc-1", "page": 1, "route": "text"}],
+            "raw_response": {"message": {"content": '{"answer": "NOT_COVERED", "evidence_ids": []}'}},
+        },
+    ]
+    responses.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+
+    out_dir = tmp_path / "out_four"
+    cli.run_e6_verification(
+        responses_path=responses,
+        suite="capstone",
+        use_llm=False,
+        output_dir=out_dir,
+    )
+    by_id = {
+        row["case_id"]: row
+        for row in map(
+            json.loads, (out_dir / "verification.jsonl").read_text(encoding="utf-8").splitlines()
+        )
+    }
+    assert by_id["Q01"]["citation_id_validity"]["status"] == "execution_failure"
+    assert by_id["Q01"]["disposition"] == "execution_failure"
+    assert by_id["Q01"]["original_runner_error"] == "Ollama connection timeout"
+    assert by_id["Q01"]["needs_human_review"] is True
+
+    assert by_id["Q02"]["citation_id_validity"]["status"] == "missing_raw_response"
+    assert by_id["Q02"]["disposition"] == "unverifiable_missing_response"
+    assert by_id["Q02"]["needs_human_review"] is True
+
+    assert by_id["Q03"]["citation_id_validity"]["status"] == "invalid_response"
+    assert by_id["Q03"]["disposition"] == "rejected_citation_protocol"
+
+    assert by_id["Q04"]["citation_id_validity"]["status"] == "refusal_exact"
+    assert by_id["Q04"]["disposition"] == "exact_refusal"
+    assert by_id["Q04"]["needs_human_review"] is False
+
+
+def test_e6_rejects_mismatched_manifest_hash_in_index_or_run_json(tmp_path, monkeypatch):
+    import pytest
+
+    suites_dir, _, manifest_sha = _write_synthetic_manifest(
+        tmp_path,
+        [{"id": "Q01", "question": "Question one?"}],
+    )
+    monkeypatch.setattr(cli, "SUITES_DIR", suites_dir)
+
+    # 1. Conflicting manifest_sha256 in index record.
+    bad_idx = tmp_path / "bad_idx.jsonl"
+    bad_idx.write_text(
+        "\n".join(
+            [
+                json.dumps(
+                    {
+                        "type": "index",
+                        "manifest_sha256": "0" * 64,
+                        "documents": [{"source": "doc-1", "pages": {"text": 2}}],
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "query",
+                        "case_id": "Q01",
+                        "status": "NOT_COVERED",
+                        "raw_response": {"message": {"content": '{"answer":"NOT_COVERED","evidence_ids":[]}'}},
+                    }
+                ),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="Manifest SHA-256 mismatch"):
+        cli.run_e6_verification(
+            responses_path=bad_idx, suite="capstone", use_llm=False, output_dir=tmp_path / "o_idx"
+        )
+
+    # 2. Conflicting manifest_sha256 in sibling run.json.
+    run_folder = tmp_path / "sibling_run"
+    run_folder.mkdir()
+    resp = run_folder / "responses.jsonl"
+    resp.write_text(
+        "\n".join(
+            [
+                json.dumps(
+                    {
+                        "type": "index",
+                        "documents": [{"source": "doc-1", "pages": {"text": 2}}],
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "query",
+                        "case_id": "Q01",
+                        "status": "NOT_COVERED",
+                        "raw_response": {"message": {"content": '{"answer":"NOT_COVERED","evidence_ids":[]}'}},
+                    }
+                ),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (run_folder / "run.json").write_text(
+        json.dumps({"manifest_sha256": "f" * 64}), encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="Manifest SHA-256 mismatch"):
+        cli.run_e6_verification(
+            responses_path=resp, suite="capstone", use_llm=False, output_dir=tmp_path / "o_run"
+        )
+    assert manifest_sha != "f" * 64
+
+
+def test_e6_rejects_duplicate_unexpected_and_missing_requested_cases_while_allowing_subsets(
+    tmp_path, monkeypatch
+):
+    import pytest
+
+    suites_dir, _, manifest_sha = _write_synthetic_manifest(
+        tmp_path,
+        [
+            {"id": "Q01", "question": "Question one?"},
+            {"id": "Q02", "question": "Question two?"},
+        ],
+    )
+    monkeypatch.setattr(cli, "SUITES_DIR", suites_dir)
+    index_row = {
+        "type": "index",
+        "manifest_sha256": manifest_sha,
+        "documents": [{"source": "doc-1", "pages": {"text": 2}}],
+    }
+    q01_row = {
+        "type": "query",
+        "case_id": "Q01",
+        "status": "NOT_COVERED",
+        "raw_response": {"message": {"content": '{"answer":"NOT_COVERED","evidence_ids":[]}'}},
+    }
+
+    # Duplicate Q01 must fail.
+    dup = tmp_path / "dup.jsonl"
+    dup.write_text("\n".join(json.dumps(r) for r in [index_row, q01_row, q01_row]) + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="Duplicate"):
+        cli.run_e6_verification(responses_path=dup, suite="capstone", use_llm=False, output_dir=tmp_path / "o_dup")
+
+    # Unexpected Q99 must fail.
+    extra = tmp_path / "extra.jsonl"
+    q99_row = {**q01_row, "case_id": "Q99"}
+    extra.write_text("\n".join(json.dumps(r) for r in [index_row, q01_row, q99_row]) + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="Unexpected"):
+        cli.run_e6_verification(responses_path=extra, suite="capstone", use_llm=False, output_dir=tmp_path / "o_extra")
+
+    # Intentional subset (Q01 only) succeeds without --case.
+    subset = tmp_path / "subset.jsonl"
+    subset.write_text("\n".join(json.dumps(r) for r in [index_row, q01_row]) + "\n", encoding="utf-8")
+    out_sub = tmp_path / "o_sub"
+    cli.run_e6_verification(responses_path=subset, suite="capstone", use_llm=False, output_dir=out_sub)
+    summary = json.loads((out_sub / "verification-summary.json").read_text(encoding="utf-8"))
+    assert summary["cases_verified"] == 1
+    assert summary["is_full_suite"] is False
+
+    # Explicit --case Q01 --case Q02 must fail when Q02 is missing.
+    with pytest.raises(ValueError, match="missing"):
+        cli.run_e6_verification(
+            responses_path=subset,
+            suite="capstone",
+            cases=["Q01", "Q02"],
+            use_llm=False,
+            output_dir=tmp_path / "o_miss",
+        )
+
+
+def test_e6_rejects_mismatched_question_text_and_records_identity_and_provenance(
+    tmp_path, monkeypatch
+):
+    import pytest
+
+    suites_dir, _, manifest_sha = _write_synthetic_manifest(
+        tmp_path,
+        [{"id": "Q01", "question": "Exact dataset A question?"}],
+    )
+    monkeypatch.setattr(cli, "SUITES_DIR", suites_dir)
+
+    # Mismatched question text in prompt must be rejected rather than silently substituted.
+    mismatch = tmp_path / "mismatch.jsonl"
+    mismatch.write_text(
+        "\n".join(
+            [
+                json.dumps(
+                    {
+                        "type": "index",
+                        "manifest_sha256": manifest_sha,
+                        "documents": [{"source": "doc-1", "pages": {"text": 2}}],
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "query",
+                        "case_id": "Q01",
+                        "status": "NOT_COVERED",
+                        "prompt": "Answer only.\n\nQuestion: Different dataset B question?\n\nEvidence ID: E1\nSource page text:\nBody.",
+                        "selected_evidence": [{"id": "E1", "source": "doc-1", "page": 1, "route": "text"}],
+                        "raw_response": {"message": {"content": '{"answer":"NOT_COVERED","evidence_ids":[]}'}},
+                    }
+                ),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="Question text mismatch"):
+        cli.run_e6_verification(
+            responses_path=mismatch, suite="capstone", use_llm=False, output_dir=tmp_path / "o_mis"
+        )
+
+    # Unverified identity (no manifest hash, no run.json, empty documents) is explicitly marked.
+    unver = tmp_path / "unverified.jsonl"
+    unver.write_text(
+        "\n".join(
+            [
+                json.dumps({"type": "index", "documents": []}),
+                json.dumps(
+                    {
+                        "type": "query",
+                        "case_id": "Q01",
+                        "status": "NOT_COVERED",
+                        "prompt": "Answer only.\n\nQuestion: Exact dataset A question?\n\nEvidence ID: E1\nSource page text:\nBody.",
+                        "selected_evidence": [{"id": "E1", "source": "doc-1", "page": 1, "route": "text"}],
+                        "raw_response": {"message": {"content": '{"answer":"NOT_COVERED","evidence_ids":[]}'}},
+                    }
+                ),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    out_unv = tmp_path / "o_unv"
+    cli.run_e6_verification(
+        responses_path=unver, suite="capstone", use_llm=False, output_dir=out_unv
+    )
+    summary = json.loads((out_unv / "verification-summary.json").read_text(encoding="utf-8"))
+    assert summary["dataset_identity"]["status"] == "unverified"
+    assert "git" in summary and "commit" in summary["git"] and "dirty" in summary["git"]
+    assert "runner_sha256" in summary
+    assert "failures" in summary
+
+
+def test_e6_preserves_legitimate_historical_evidence_and_supports_external_manifests(tmp_path):
+    import pytest
+
+    historical = Path("evidence/20261211T064516Z-capstone-xa8iupkh/responses.jsonl")
+    assert historical.is_file()
+
+    # 1. Legitimate committed PR #14 evidence verifies via sibling run.json manifest hash.
+    out_hist = tmp_path / "out_hist"
+    cli.run_e6_verification(
+        responses_path=historical,
+        suite="capstone",
+        cases=["Q01"],
+        use_llm=False,
+        output_dir=out_hist,
+    )
+    hist_summary = json.loads((out_hist / "verification-summary.json").read_text(encoding="utf-8"))
+    assert hist_summary["dataset_identity"]["status"] == "verified_manifest_hash"
+    assert "run_json_manifest_sha256" in hist_summary["dataset_identity"]["verified_via"]
+
+    # 2. Detached copy without sibling run.json still verifies via indexed documents + questions.
+    detached = tmp_path / "detached_responses.jsonl"
+    detached.write_bytes(historical.read_bytes())
+    out_det = tmp_path / "out_det"
+    cli.run_e6_verification(
+        responses_path=detached,
+        suite="capstone",
+        cases=["Q01"],
+        use_llm=False,
+        output_dir=out_det,
+    )
+    det_summary = json.loads((out_det / "verification-summary.json").read_text(encoding="utf-8"))
+    assert det_summary["dataset_identity"]["status"] == "verified_documents_and_questions"
+    assert "index_documents" in det_summary["dataset_identity"]["verified_via"]
+
+    # 3. External runtime pack (--suite external --manifest ... --manifest-sha256 ...) works
+    #    and rejects mismatched digests.
+    _, ext_manifest, ext_sha = _write_synthetic_manifest(
+        tmp_path / "ext",
+        [{"id": "Q01", "question": "External pack question?"}],
+    )
+    ext_resp = tmp_path / "ext_responses.jsonl"
+    ext_resp.write_text(
+        "\n".join(
+            [
+                json.dumps(
+                    {
+                        "type": "index",
+                        "manifest_sha256": ext_sha,
+                        "documents": [{"source": "doc-1", "pages": {"text": 2}}],
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "query",
+                        "case_id": "Q01",
+                        "status": "NOT_COVERED",
+                        "prompt": "Answer only.\n\nQuestion: External pack question?\n\nEvidence ID: E1\nSource page text:\nBody.",
+                        "selected_evidence": [{"id": "E1", "source": "doc-1", "page": 1, "route": "text"}],
+                        "raw_response": {"message": {"content": '{"answer":"NOT_COVERED","evidence_ids":[]}'}},
+                    }
+                ),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    out_ext = tmp_path / "out_ext"
+    cli.run_e6_verification(
+        responses_path=ext_resp,
+        suite="external",
+        manifest_path=ext_manifest,
+        manifest_sha256=ext_sha,
+        use_llm=False,
+        output_dir=out_ext,
+    )
+    ext_summary = json.loads((out_ext / "verification-summary.json").read_text(encoding="utf-8"))
+    assert ext_summary["dataset_identity"]["status"] == "verified_manifest_hash"
+    assert ext_summary["manifest_sha256"] == ext_sha
+
+    with pytest.raises(ValueError, match="Manifest SHA-256 mismatch"):
+        cli.run_e6_verification(
+            responses_path=ext_resp,
+            suite="external",
+            manifest_path=ext_manifest,
+            manifest_sha256="0" * 64,
+            use_llm=False,
+            output_dir=tmp_path / "out_ext_bad",
+        )
+
+
+def test_provenance_helpers_clean_commit_and_ollama_model_lookup(monkeypatch):
+    import io
+    import pytest
+    from src.retrieval import experiment_provenance as prov
+
+    valid_sha = "8" * 40
+    prov.require_clean_commit(valid_sha, {"commit": valid_sha, "dirty": False})
+    with pytest.raises(ValueError, match="40-character"):
+        prov.require_clean_commit("short", {"commit": valid_sha, "dirty": False})
+    with pytest.raises(ValueError, match="HEAD commit mismatch"):
+        prov.require_clean_commit(valid_sha, {"commit": "9" * 40, "dirty": False})
+    with pytest.raises(ValueError, match="Clean git checkout required"):
+        prov.require_clean_commit(valid_sha, {"commit": valid_sha, "dirty": True})
+
+    class FakeResp(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    tags_body = json.dumps(
+        {"models": [{"name": "qwen3:4b", "digest": "sha256:abcdef0123456789"}]}
+    ).encode("utf-8")
+    monkeypatch.setattr(prov, "urlopen", lambda req, timeout=2: FakeResp(tags_body))
+    info = prov.lookup_ollama_model_info("qwen3:4b")
+    assert info["verified"] is True
+    assert info["model_id"] == "abcdef012345"
+
+    def fail_open(req, timeout=2):
+        raise OSError("connection refused")
+
+    monkeypatch.setattr(prov, "urlopen", fail_open)
+    err_info = prov.lookup_ollama_model_info("qwen3:4b")
+    assert err_info["verified"] is False
+    assert "connection refused" in err_info["lookup_error"]

@@ -60,11 +60,13 @@ def _build_fixture(tmp_path):
             [
                 {
                     "id": "Q01",
+                    "question": "Under which accounting standard and stock code?",
                     "category": "digital_prose",
                     "expected_page_ids": ["sample-doc::p1"],
                 },
                 {
                     "id": "Q21",
+                    "question": "What was Tesla automotive revenue?",
                     "category": "out_of_scope",
                     "expected_page_ids": [],
                 },
@@ -362,3 +364,187 @@ def test_e7_rejects_case_combined_with_compute_retrieval_metrics(tmp_path, monke
         cli.main()
     assert exc.value.code == 2
     assert "cannot be combined with --case" in capsys.readouterr().err
+
+
+def test_e7_offline_scoring_rejects_changed_question_text_even_with_same_ids_and_targets(
+    tmp_path, monkeypatch
+):
+    suites_dir, ocr_sha, _ = _build_fixture(tmp_path)
+    monkeypatch.setattr(cli, "SUITES_DIR", suites_dir)
+    monkeypatch.setattr(cli, "OCR_SHA256", ocr_sha)
+    monkeypatch.setattr(
+        e7,
+        "get_json",
+        lambda url, timeout=30: {
+            "models": [{"name": "bge-m3:latest", "digest": "790764642607" + "0" * 52}]
+        },
+    )
+    monkeypatch.setattr(
+        e7,
+        "post_json",
+        lambda url, payload, timeout=300: {
+            "embeddings": [] if payload["input"] == "" else [[1.0, 0.0] for _ in payload["input"]]
+        },
+    )
+
+    # Same IDs (Q01, Q21) and same expected_page_ids, but changed question text!
+    changed_ref = tmp_path / "changed_questions.json"
+    changed_ref.write_text(
+        json.dumps(
+            [
+                {
+                    "id": "Q01",
+                    "question": "A completely different question from another dataset?",
+                    "category": "digital_prose",
+                    "expected_page_ids": ["sample-doc::p1"],
+                },
+                {
+                    "id": "Q21",
+                    "question": "What was Tesla automotive revenue?",
+                    "category": "out_of_scope",
+                    "expected_page_ids": [],
+                },
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="question"):
+        cli.run_e7_retrieval(
+            input_dir=tmp_path / "inputs",
+            suite="capstone",
+            top_k=5,
+            output_dir=tmp_path / "bad_ref_text",
+            score_questions_path=changed_ref,
+        )
+
+
+def test_e7_rejects_unknown_case_mixed_with_valid_case_and_records_manifest_and_git_provenance(
+    tmp_path, monkeypatch
+):
+    suites_dir, ocr_sha, _ = _build_fixture(tmp_path)
+    monkeypatch.setattr(cli, "SUITES_DIR", suites_dir)
+    monkeypatch.setattr(cli, "OCR_SHA256", ocr_sha)
+    monkeypatch.setattr(
+        e7,
+        "get_json",
+        lambda url, timeout=30: {
+            "models": [{"name": "bge-m3:latest", "digest": "790764642607" + "0" * 52}]
+        },
+    )
+    monkeypatch.setattr(
+        e7,
+        "post_json",
+        lambda url, payload, timeout=300: {
+            "embeddings": [] if payload["input"] == "" else [[1.0, 0.0] for _ in payload["input"]]
+        },
+    )
+
+    # Unknown Q99 mixed with valid Q01 must fail rather than silently dropping Q99.
+    with pytest.raises(ValueError, match="Unknown"):
+        cli.run_e7_retrieval(
+            input_dir=tmp_path / "inputs",
+            suite="capstone",
+            cases=["Q01", "Q99"],
+            top_k=5,
+            output_dir=tmp_path / "bad_case_mix",
+        )
+
+    # Valid run records manifest_sha256 in every arm index and formal provenance in run.json.
+    out_dir = tmp_path / "prov_run"
+    cli.run_e7_retrieval(
+        input_dir=tmp_path / "inputs",
+        suite="capstone",
+        top_k=5,
+        output_dir=out_dir,
+    )
+    run_meta = json.loads((out_dir / "run.json").read_text(encoding="utf-8"))
+    expected_manifest_sha = hashlib.sha256((suites_dir / "capstone.json").read_bytes()).hexdigest()
+    assert run_meta["manifest_sha256"] == expected_manifest_sha
+    assert "git" in run_meta and "commit" in run_meta["git"] and "dirty" in run_meta["git"]
+    assert "runner_sha256" in run_meta
+    assert run_meta["dataset_identity"]["manifest_sha256"] == expected_manifest_sha
+    for arm_name in ("bm25", "dense_bge_m3", "hybrid_rrf"):
+        index_rec = json.loads(
+            (out_dir / f"{arm_name}.responses.jsonl").read_text(encoding="utf-8").splitlines()[0]
+        )
+        assert index_rec["manifest_sha256"] == expected_manifest_sha
+
+
+def test_e7_blocks_out_of_range_scoring_pages_and_supports_external_manifest(tmp_path, monkeypatch):
+    suites_dir, ocr_sha, _ = _build_fixture(tmp_path)
+    monkeypatch.setattr(cli, "OCR_SHA256", ocr_sha)
+    monkeypatch.setattr(
+        e7,
+        "get_json",
+        lambda url, timeout=30: {
+            "models": [{"name": "bge-m3:latest", "digest": "790764642607" + "0" * 52}]
+        },
+    )
+    monkeypatch.setattr(
+        e7,
+        "post_json",
+        lambda url, payload, timeout=300: {
+            "embeddings": [] if payload["input"] == "" else [[1.0, 0.0] for _ in payload["input"]]
+        },
+    )
+
+    manifest_path = suites_dir / "capstone.json"
+    manifest_sha = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
+
+    # 1. External manifest run succeeds with matching digest.
+    out_ext = tmp_path / "ext_ok"
+    cli.run_e7_retrieval(
+        input_dir=tmp_path / "inputs",
+        suite="external",
+        manifest_path=manifest_path,
+        manifest_sha256=manifest_sha,
+        top_k=5,
+        output_dir=out_ext,
+    )
+    run_meta = json.loads((out_ext / "run.json").read_text(encoding="utf-8"))
+    assert run_meta["suite"] == "external"
+    assert run_meta["manifest_sha256"] == manifest_sha
+
+    # 2. Mismatched manifest_sha256 is rejected immediately.
+    with pytest.raises(ValueError, match="Manifest SHA-256 mismatch"):
+        cli.run_e7_retrieval(
+            input_dir=tmp_path / "inputs",
+            suite="external",
+            manifest_path=manifest_path,
+            manifest_sha256="0" * 64,
+            top_k=5,
+            output_dir=tmp_path / "ext_bad",
+        )
+
+    # 3. Out-of-range expected_page_ids (sample-doc has 6 pages, p99 is invalid) blocks offline scoring.
+    bad_pages_ref = tmp_path / "bad_pages_questions.json"
+    bad_pages_ref.write_text(
+        json.dumps(
+            [
+                {
+                    "id": "Q01",
+                    "question": "Under which accounting standard and stock code?",
+                    "category": "digital_prose",
+                    "expected_page_ids": ["sample-doc::p99"],
+                },
+                {
+                    "id": "Q21",
+                    "question": "What was Tesla automotive revenue?",
+                    "category": "out_of_scope",
+                    "expected_page_ids": [],
+                },
+            ]
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="outside indexed documents"):
+        cli.run_e7_retrieval(
+            input_dir=tmp_path / "inputs",
+            suite="external",
+            manifest_path=manifest_path,
+            manifest_sha256=manifest_sha,
+            top_k=5,
+            output_dir=tmp_path / "ext_bad_pages",
+            score_questions_path=bad_pages_ref,
+        )

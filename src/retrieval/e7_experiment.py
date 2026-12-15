@@ -15,7 +15,12 @@ scorer files.
   1-based ranks, missing pages scoring ``0.0``, and no pre-fusion cutoff.
 - Runtime retrieval never reads ``data/questions.json``, expected answers,
   target pages, or categories. Offline evaluation runs strictly after all
-  rankings are written to disk.
+  rankings are written to disk and validates exact question IDs, question text,
+  documents, and page bounds against the runtime manifest before scoring.
+- Supports both built-in suites (``pilot``, ``regression``, ``capstone``) and
+  external private runtime packs (``--suite external --manifest ...
+  --manifest-sha256 ...``), recording ``manifest_sha256`` in every arm's index
+  record and full Git/dataset/model provenance in ``run.json``.
 - Output layout: E7 writes a standalone multi-arm experiment directory
   (``bm25.responses.jsonl``, ``dense_bge_m3.responses.jsonl``,
   ``hybrid_rrf.responses.jsonl``, and ``run.json``). It is not a single-arm
@@ -40,6 +45,7 @@ from typing import Any
 
 from src.core.config import DATA_DIR, OCR_SHA256, RESULTS_DIR, SUITES, SUITES_DIR, sha256
 from src.evaluation.capstone_score import retrieval_metrics
+from src.retrieval import bge_m3_retrieval as bge_m3_module
 from src.retrieval.bge_m3_retrieval import (
     ARM_BM25,
     ARM_DENSE_BGE_M3,
@@ -62,6 +68,12 @@ from src.retrieval.bge_m3_retrieval import (
     selected_evidence_from_candidates,
     unload_embed_model,
     verify_bge_m3_model,
+)
+from src.retrieval.experiment_provenance import (
+    collect_git_provenance,
+    load_runtime_manifest,
+    require_clean_commit,
+    validate_offline_reference,
 )
 from src.retrieval.page_retrieval import index_pdfs, validate_page_total
 
@@ -92,6 +104,8 @@ def run_e7_retrieval(
     *,
     input_dir: Path,
     suite: str = "capstone",
+    manifest_path: Path | None = None,
+    manifest_sha256: str | None = None,
     cases: list[str] | None = None,
     top_k: int = DEFAULT_TOP_K,
     window_words: int = DEFAULT_WINDOW_WORDS,
@@ -99,24 +113,42 @@ def run_e7_retrieval(
     batch_size: int = DEFAULT_BATCH_SIZE,
     rrf_k: int = RRF_K,
     expected_bge_m3_id: str = EXPECTED_BGE_M3_ID_PREFIX,
+    require_commit: str | None = None,
     output_dir: Path | None = None,
     score_questions_path: Path | None = None,
 ) -> Path:
     """Run E7 retrieval-only comparison: unchanged BM25, dense BGE-M3, and RRF hybrid."""
-    if suite == "capstone" and top_k != 5:
-        raise ValueError("Capstone shared comparison requires top_k=5.")
+    if suite in {"capstone", "external"} and top_k != 5:
+        raise ValueError(f"Suite {suite!r} shared comparison requires top_k=5.")
     if score_questions_path is not None and cases:
         raise ValueError(
             "Offline retrieval metrics (--compute-retrieval-metrics) require the full suite "
             "and cannot be combined with --case."
         )
 
-    manifest_path = SUITES_DIR / SUITES[suite]
-    manifest = json.loads(manifest_path.read_bytes())
+    git_info = collect_git_provenance()
+    if require_commit is not None:
+        require_clean_commit(require_commit, git_info)
+
+    resolved_manifest, computed_manifest_sha, manifest = load_runtime_manifest(
+        suite=suite,
+        manifest_path=manifest_path,
+        manifest_sha256=manifest_sha256,
+        suites_dir=SUITES_DIR,
+    )
     resolved_input = input_dir.resolve()
     input_hashes = verify_inputs(manifest, resolved_input)
 
-    case_filter = set(cases) if cases else None
+    manifest_question_ids = {item["id"] for item in manifest["questions"]}
+    if cases:
+        requested = list(dict.fromkeys(cases))
+        unknown = [cid for cid in requested if cid not in manifest_question_ids]
+        if unknown:
+            raise ValueError(f"Unknown requested case ID(s) for suite {suite!r}: {unknown}")
+        case_filter: set[str] | None = set(requested)
+    else:
+        case_filter = None
+
     questions = [
         item
         for item in manifest["questions"]
@@ -215,6 +247,7 @@ def run_e7_retrieval(
                     {
                         "type": "query",
                         "case_id": case["id"],
+                        "question": case["question"],
                         "arm": arm_name,
                         "experiment_scope": ARM_LABELS[arm_name]["experiment_scope"],
                         "top_k": top_k,
@@ -245,6 +278,7 @@ def run_e7_retrieval(
     for arm_name, query_rows in arm_queries.items():
         index_record = {
             "type": "index",
+            "manifest_sha256": computed_manifest_sha,
             "arm": arm_name,
             "experiment_scope": ARM_LABELS[arm_name]["experiment_scope"],
             "arm_label": ARM_LABELS[arm_name]["label"],
@@ -265,12 +299,26 @@ def run_e7_retrieval(
     run_meta: dict[str, Any] = {
         "experiment": "E7_retrieval_comparison",
         "suite": suite,
+        "git": git_info,
+        "dataset_identity": {
+            "suite": suite,
+            "manifest_file": resolved_manifest.name,
+            "manifest_sha256": computed_manifest_sha,
+            "expected_total_pages": manifest.get("expected_total_pages"),
+            "document_ids": [doc["id"] for doc in manifest["documents"]],
+        },
+        "runner_sha256": {
+            "e7_experiment.py": sha256(Path(__file__).resolve()),
+            "bge_m3_retrieval.py": sha256(Path(bge_m3_module.__file__).resolve()),
+        },
         "case_ids": [case["id"] for case in questions],
+        "is_full_suite": len(questions) == len(manifest["questions"]),
         "top_k": top_k,
         "read_top_n": READ_TOP_N,
         "answer_mode": "auto",
         "retrieve_only": True,
         "bundle_format": "standalone_multi_arm_e7_not_check_evidence_bundle",
+        "models": {"embedding": dense_index.model_info},
         "started_utc": started.isoformat(),
         "finished_utc": datetime.now(UTC).isoformat(),
         "environment": {
@@ -279,7 +327,7 @@ def run_e7_retrieval(
             "pymupdf": version("PyMuPDF"),
             "sqlite": sqlite3.sqlite_version,
         },
-        "manifest_sha256": sha256(manifest_path),
+        "manifest_sha256": computed_manifest_sha,
         "input_sha256": input_hashes,
         "indexed_page_count": len(fixed_pages),
         "dense_segment_count": len(dense_index.segments),
@@ -296,6 +344,12 @@ def run_e7_retrieval(
                 for arm_name, query_rows in arm_queries.items()
             },
         },
+        "failures": {
+            arm_name: [
+                row["case_id"] for row in query_rows if row["status"] != "retrieved"
+            ]
+            for arm_name, query_rows in arm_queries.items()
+        },
         "strategy": strategy,
         "arm_outputs": arm_files,
     }
@@ -303,7 +357,9 @@ def run_e7_retrieval(
     # Strictly offline retrieval scoring pass after all runtime outputs are written.
     if score_questions_path is not None:
         ref_questions = json.loads(score_questions_path.read_bytes())
+        validate_offline_reference(manifest, ref_questions, index_stats)
         comparison = {
+            "manifest_sha256": computed_manifest_sha,
             "reference_sha256": sha256(score_questions_path),
             "qa_accuracy": "separate_not_measured_here",
             "arms": {},
@@ -333,7 +389,16 @@ def run_e7_retrieval(
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input-dir", type=Path, required=True)
-    parser.add_argument("--suite", choices=SUITES, default="capstone")
+    parser.add_argument("--suite", choices=(*SUITES, "external"), default="capstone")
+    parser.add_argument(
+        "--manifest",
+        type=Path,
+        help="Runtime manifest JSON path (required for --suite external).",
+    )
+    parser.add_argument(
+        "--manifest-sha256",
+        help="Expected 64-character SHA-256 hex digest of the runtime manifest.",
+    )
     parser.add_argument("--case", action="append", help="Optional question ID filter.")
     parser.add_argument("--top-k", type=int, choices=range(1, 21), default=DEFAULT_TOP_K)
     parser.add_argument("--window-words", type=int, default=DEFAULT_WINDOW_WORDS)
@@ -341,11 +406,15 @@ def main() -> int:
     parser.add_argument("--batch-size", type=int, default=DEFAULT_BATCH_SIZE)
     parser.add_argument("--rrf-k", type=int, default=RRF_K)
     parser.add_argument("--expected-bge-m3-id", default=EXPECTED_BGE_M3_ID_PREFIX)
+    parser.add_argument(
+        "--commit",
+        help="Optional 40-character commit SHA; enforces clean checkout at that exact commit.",
+    )
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument(
         "--compute-retrieval-metrics",
         action="store_true",
-        help="Run offline retrieval metrics after saving rankings (uses data/questions.json).",
+        help="Run offline retrieval metrics after saving rankings (uses reference questions JSON).",
     )
     parser.add_argument(
         "--questions",
@@ -363,6 +432,8 @@ def main() -> int:
     run_e7_retrieval(
         input_dir=args.input_dir,
         suite=args.suite,
+        manifest_path=args.manifest,
+        manifest_sha256=args.manifest_sha256,
         cases=args.case,
         top_k=args.top_k,
         window_words=args.window_words,
@@ -370,6 +441,7 @@ def main() -> int:
         batch_size=args.batch_size,
         rrf_k=args.rrf_k,
         expected_bge_m3_id=args.expected_bge_m3_id,
+        require_commit=args.commit,
         output_dir=args.output_dir,
         score_questions_path=args.questions if args.compute_retrieval_metrics else None,
     )
