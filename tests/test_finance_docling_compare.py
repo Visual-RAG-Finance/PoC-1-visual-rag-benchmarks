@@ -604,3 +604,34 @@ def test_financial_table_alignment_no_shared_rows_populates_coverage_and_markdow
     assert "partially_aligned" in md
     assert "row_coverage=0.5" in md
     assert "['cost']" in md
+
+
+def test_financial_table_alignment_repeated_values_missing_cell_and_neutral_displaced_keys() -> None:
+    repeated_missing = e3.compare_table_alignment(
+        "Line Item   2024   2023\nRevenue   10   10",
+        "| Line Item | 2024 | 2023 |\n| --- | ---: | ---: |\n| Revenue | 10 | |",
+    )
+    assert repeated_missing["status"] == "partially_aligned"
+    assert repeated_missing["semantic_alignment_ratio"] == 1.0
+    assert repeated_missing["displaced_columns"] == []
+    assert repeated_missing["values_only_in_docling"] == []
+    assert repeated_missing["values_only_in_current"] == [
+        {
+            "row_label": "revenue",
+            "column": "2023",
+            "value": "10",
+            "reason": "empty_in_docling",
+        }
+    ]
+
+    displaced = e3.compare_table_alignment(
+        "Line Item   2024   2023\nRevenue   10   20",
+        "| Line Item | 2024 | 2023 | 2022 |\n| --- | ---: | ---: | ---: |\n| Revenue | | 10 | 20 |",
+    )
+    assert displaced["status"] == "misaligned"
+    assert len(displaced["displaced_columns"]) == 2
+    for entry in displaced["displaced_columns"]:
+        assert "current_column" in entry
+        assert "docling_column" in entry
+        assert "expected_column" not in entry
+        assert "actual_docling_column" not in entry

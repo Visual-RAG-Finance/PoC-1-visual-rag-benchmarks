@@ -318,10 +318,10 @@ def extract_table_relations(text: str, *, is_markdown: bool = False) -> dict[str
 def _find_matching_header_for_value(
     row_cells: dict[str, dict[str, Any]],
     expected_val: Decimal,
-    exclude_col: str,
+    excluded_cols: set[str],
 ) -> str | None:
     for col_key, cell in row_cells.items():
-        if col_key != exclude_col and cell["value"] == expected_val:
+        if col_key not in excluded_cols and cell["value"] == expected_val:
             return col_key
     return None
 
@@ -493,6 +493,14 @@ def compare_table_alignment(current_text: str, docling_markdown: str) -> dict[st
         c_row = cur_indexed[lbl]
         d_row = doc_indexed[lbl]
         row_col_keys = list(dict.fromkeys([*c_row.keys(), *d_row.keys()]))
+        exact_matched_cols = {
+            k
+            for k in row_col_keys
+            if k in c_row
+            and k in d_row
+            and c_row[k]["value"] is not None
+            and c_row[k]["value"] == d_row[k]["value"]
+        }
         for col_key in row_col_keys:
             c_cell = c_row.get(col_key)
             d_cell = d_row.get(col_key)
@@ -504,27 +512,28 @@ def compare_table_alignment(current_text: str, docling_markdown: str) -> dict[st
                 if c_val == d_val:
                     exact_matches += 1
                     continue
-                shifted_doc = _find_matching_header_for_value(d_row, c_val, col_key)
+                excluded = exact_matched_cols | {col_key}
+                shifted_doc = _find_matching_header_for_value(d_row, c_val, excluded)
                 if shifted_doc is not None:
                     displaced_docling_targets.add((lbl, shifted_doc))
                     displaced_columns.append(
                         {
                             "row_label": lbl,
-                            "expected_column": col_key,
-                            "actual_docling_column": shifted_doc,
+                            "current_column": col_key,
+                            "docling_column": shifted_doc,
                             "value": str(c_val),
-                            "docling_value_at_expected_column": str(d_val),
+                            "docling_value_at_current_column": str(d_val),
                         }
                     )
                     continue
-                shifted_cur = _find_matching_header_for_value(c_row, d_val, col_key)
+                shifted_cur = _find_matching_header_for_value(c_row, d_val, excluded)
                 if shifted_cur is not None:
                     displaced_current_targets.add((lbl, shifted_cur))
                     displaced_columns.append(
                         {
                             "row_label": lbl,
-                            "expected_column": shifted_cur,
-                            "actual_docling_column": col_key,
+                            "current_column": shifted_cur,
+                            "docling_column": col_key,
                             "value": str(d_val),
                             "current_value_at_docling_column": str(c_val),
                         }
@@ -541,17 +550,19 @@ def compare_table_alignment(current_text: str, docling_markdown: str) -> dict[st
             elif c_val is not None and d_val is None:
                 if (lbl, col_key) in displaced_current_targets:
                     continue
-                shifted_doc = _find_matching_header_for_value(d_row, c_val, col_key)
+                shifted_doc = _find_matching_header_for_value(
+                    d_row, c_val, exact_matched_cols | {col_key}
+                )
                 if shifted_doc is not None:
                     compared_cells += 1
                     displaced_docling_targets.add((lbl, shifted_doc))
                     displaced_columns.append(
                         {
                             "row_label": lbl,
-                            "expected_column": col_key,
-                            "actual_docling_column": shifted_doc,
+                            "current_column": col_key,
+                            "docling_column": shifted_doc,
                             "value": str(c_val),
-                            "docling_value_at_expected_column": None,
+                            "docling_value_at_current_column": None,
                         }
                     )
                 else:
@@ -570,15 +581,17 @@ def compare_table_alignment(current_text: str, docling_markdown: str) -> dict[st
             elif c_val is None and d_val is not None:
                 if (lbl, col_key) in displaced_docling_targets:
                     continue
-                shifted_cur = _find_matching_header_for_value(c_row, d_val, col_key)
+                shifted_cur = _find_matching_header_for_value(
+                    c_row, d_val, exact_matched_cols | {col_key}
+                )
                 if shifted_cur is not None:
                     compared_cells += 1
                     displaced_current_targets.add((lbl, shifted_cur))
                     displaced_columns.append(
                         {
                             "row_label": lbl,
-                            "expected_column": shifted_cur,
-                            "actual_docling_column": col_key,
+                            "current_column": shifted_cur,
+                            "docling_column": col_key,
                             "value": str(d_val),
                             "current_value_at_docling_column": None,
                         }
