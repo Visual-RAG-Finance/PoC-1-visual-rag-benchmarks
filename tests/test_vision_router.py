@@ -324,3 +324,165 @@ def test_zero_leakage_function_signatures():
     ):
         params = set(inspect.signature(fn).parameters)
         assert not (params & forbidden), f"{fn.__name__} exposes forbidden params: {params & forbidden}"
+
+
+def test_blocked_text_request_records_failure_reason_and_never_calls_vision(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    pdf_path = tmp_path / "readable.pdf"
+    body = (
+        "Annual Results Announcement for FY2024.\n"
+        "Consolidated financial statements prepared under US GAAP.\n"
+        "Revenue grew across all reporting segments during the period.\n"
+    )
+    with pymupdf.open() as pdf:
+        pdf.new_page(width=600, height=800).insert_text((40, 60), body)
+        pdf.save(pdf_path)
+
+    monkeypatch.setattr(
+        router,
+        "ask_text_pages",
+        lambda q, c: {"model": "qwen3:4b", "status": "blocked", "error": "Connection refused"},
+    )
+    monkeypatch.setattr(
+        router,
+        "ask_image_pages",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("Must not switch to vision on blocked text")),
+    )
+    monkeypatch.setattr(
+        router,
+        "ask_cropped_image_pages",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("Must not switch to vision on blocked text")),
+    )
+
+    candidates = [{"source": "report", "page": 1, "route": "text", "body": body}]
+    result = router.route_and_answer("What accounting standard was used?", candidates, {"report": pdf_path})
+
+    assert result["status"] == "blocked"
+    assert result["error"] == "Connection refused"
+    decision = result["routing_decision"]
+    assert decision["final_route"] == "text"
+    assert decision["escalated_after_text"] is False
+    assert decision["execution_failed"] is True
+    assert "text_request_blocked" in decision["reasons"]
+    assert "readable_text_sufficient" not in decision["reasons"]
+
+
+def test_blocked_text_request_on_degraded_layout_does_not_escalate_to_vision(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    pdf_path = tmp_path / "scrambled.pdf"
+    with pymupdf.open() as pdf:
+        page = pdf.new_page(width=612, height=792)
+        page.insert_text((100, 100), "Founded in 1941 NYSE MSM")
+        page.set_rotation(90)
+        pdf.save(pdf_path)
+
+    monkeypatch.setattr(
+        router,
+        "ask_text_pages",
+        lambda q, c: {"model": "qwen3:4b", "status": "blocked", "error": "Ollama 500"},
+    )
+    monkeypatch.setattr(
+        router,
+        "ask_image_pages",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("Must not escalate a blocked text error")),
+    )
+
+    candidates = [
+        {"source": "slide", "page": 1, "route": "text", "body": _scrambled_slide_text()}
+    ]
+    result = router.route_and_answer(
+        "In what year was Industrial Direct founded and listed on NYSE?",
+        candidates,
+        {"slide": pdf_path},
+    )
+
+    assert result["status"] == "blocked"
+    assert result["error"] == "Ollama 500"
+    decision = result["routing_decision"]
+    assert decision["final_route"] == "text"
+    assert decision["escalated_after_text"] is False
+    assert decision["execution_failed"] is True
+    assert "text_request_blocked" in decision["reasons"]
+    assert "readable_text_sufficient" not in decision["reasons"]
+
+
+def test_blocked_vision_request_preserves_error_and_records_failure_reason(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    pdf_path = tmp_path / "chart.pdf"
+    with pymupdf.open() as pdf:
+        page = pdf.new_page(width=600, height=800)
+        page.insert_text((70, 120), "Capital Allocation Donut Chart", fontsize=13)
+        page.insert_image(pymupdf.Rect(100, 160, 400, 360), stream=_png_bytes())
+        pdf.save(pdf_path)
+
+    calls = []
+
+    def fail_post_chat(payload: dict) -> dict:
+        calls.append(payload["options"]["num_ctx"])
+        raise OSError("context length exceeded")
+
+    monkeypatch.setattr(cropper, "post_chat", fail_post_chat)
+    candidates = [
+        {"source": "deck", "page": 1, "route": "text", "body": "Capital Allocation Donut Chart"}
+    ]
+    result = router.route_and_answer(
+        "Match each slice on the donut chart",
+        candidates,
+        {"deck": pdf_path},
+    )
+
+    assert calls == [16384]  # Single attempt; never retries or silently lowers num_ctx.
+    assert result["status"] == "blocked"
+    assert "context length exceeded" in result["error"]
+    decision = result["routing_decision"]
+    assert decision["final_route"] == "vision"
+    assert decision["execution_failed"] is True
+    assert "vision_request_blocked" in decision["reasons"]
+
+
+def test_blocked_vision_after_valid_text_not_covered_preserves_both_and_records_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    pdf_path = tmp_path / "overview.pdf"
+    with pymupdf.open() as pdf:
+        page = pdf.new_page(width=612, height=792)
+        page.insert_text((100, 100), "Founded in 1941 NYSE MSM")
+        page.set_rotation(90)
+        pdf.save(pdf_path)
+
+    monkeypatch.setattr(
+        router,
+        "ask_text_pages",
+        lambda q, c: {"model": "qwen3:4b", "status": "NOT_COVERED"},
+    )
+    monkeypatch.setattr(
+        router,
+        "ask_image_pages",
+        lambda q, c, d, num_ctx=8192: {
+            "model": "qwen2.5vl:3b",
+            "status": "blocked",
+            "error": "GPU OOM",
+            "request_options": {"temperature": 0, "num_ctx": num_ctx},
+        },
+    )
+
+    candidates = [
+        {"source": "overview", "page": 1, "route": "text", "body": _scrambled_slide_text()}
+    ]
+    result = router.route_and_answer(
+        "According to Industrial Direct's overview slide, in what year was it founded on NYSE?",
+        candidates,
+        {"overview": pdf_path},
+    )
+
+    assert result["status"] == "blocked"
+    assert result["error"] == "GPU OOM"
+    assert result["text_attempt"]["status"] == "NOT_COVERED"
+    decision = result["routing_decision"]
+    assert decision["final_route"] == "vision"
+    assert decision["escalated_after_text"] is True
+    assert decision["execution_failed"] is True
+    assert "vision_request_blocked" in decision["reasons"]

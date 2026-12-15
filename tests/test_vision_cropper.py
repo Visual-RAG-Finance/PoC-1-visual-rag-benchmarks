@@ -192,3 +192,67 @@ def test_manual_crop_helper_is_strictly_marked_diagnostic_only(tmp_path: Path):
     assert meta["evidence_kind"] == "manual_crop_diagnostic"
     assert meta["crop_rect_pts"] == [20.0, 20.0, 300.0, 200.0]
     assert meta["image_dpi"] == 160
+
+
+@pytest.mark.parametrize("label", ["2024", "Q1", "-5%", "USD"])
+def test_auto_crop_preserves_short_financial_labels_near_lower_page_and_excludes_footers(
+    tmp_path: Path, label: str
+):
+    pdf_path = tmp_path / f"lower_chart_{label.replace('%', 'pct')}.pdf"
+    with pymupdf.open() as pdf:
+        page = pdf.new_page(width=600, height=800)
+        shape = page.new_shape()
+        shape.draw_rect(pymupdf.Rect(100, 400, 500, 620))
+        shape.finish(color=(0.1, 0.2, 0.6), width=1.5)
+        shape.commit()
+        page.insert_text((150, 660), label, fontsize=11)
+        # Genuine page footers near the bottom edge must remain excluded.
+        page.insert_text((260, 775), "Page 12", fontsize=9)
+        page.insert_text((440, 775), "12 investor.example.com", fontsize=9)
+        pdf.save(pdf_path)
+
+    with pymupdf.open(pdf_path) as pdf:
+        page = pdf[0]
+        info = cropper.detect_visual_crop(page)
+        crop_rect = pymupdf.Rect(info["crop_rect_pts"])
+        (label_rect,) = page.search_for(label)
+        (page_footer_rect,) = page.search_for("Page 12")
+        (url_footer_rect,) = page.search_for("12 investor.example.com")
+
+    assert info["mode"] == "auto_crop"
+    assert info["fallback_reason"] is None
+    assert crop_rect.contains(label_rect), (
+        f"Crop {crop_rect} excluded complete bbox {label_rect} of label {label!r}"
+    )
+    assert not crop_rect.intersects(page_footer_rect)
+    assert not crop_rect.intersects(url_footer_rect)
+
+
+def test_auto_crop_excludes_explicit_page_footer_even_close_below_chart(tmp_path: Path):
+    pdf_path = tmp_path / "close_footer.pdf"
+    with pymupdf.open() as pdf:
+        page = pdf.new_page(width=600, height=800)
+        shape = page.new_shape()
+        shape.draw_rect(pymupdf.Rect(100, 400, 500, 620))
+        shape.finish(color=(0.1, 0.2, 0.6), width=1.5)
+        shape.commit()
+        page.insert_text((150, 650), "2024", fontsize=11)
+        page.insert_text((250, 685), "Page 7 of 20", fontsize=9)
+        page.insert_text((410, 705), "7 investor.example.com", fontsize=9)
+        page.insert_text((550, 775), "7", fontsize=9)
+        pdf.save(pdf_path)
+
+    with pymupdf.open(pdf_path) as pdf:
+        page = pdf[0]
+        info = cropper.detect_visual_crop(page)
+        crop_rect = pymupdf.Rect(info["crop_rect_pts"])
+        (label_rect,) = page.search_for("2024")
+        (page_footer_rect,) = page.search_for("Page 7 of 20")
+        (url_footer_rect,) = page.search_for("7 investor.example.com")
+        bare_num_rect = [r for r in page.search_for("7") if r.y0 > 750][0]
+
+    assert info["mode"] == "auto_crop"
+    assert crop_rect.contains(label_rect)
+    assert not crop_rect.intersects(page_footer_rect)
+    assert not crop_rect.intersects(url_footer_rect)
+    assert not crop_rect.intersects(bare_num_rect)

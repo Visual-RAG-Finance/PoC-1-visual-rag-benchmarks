@@ -41,13 +41,20 @@ TOP_LABEL_MARGIN_PTS = 55.0
 
 UNIT_SCALE_PATTERN = re.compile(
     r"(?:\$|us\$|usd|eur|gbp|frw|rwf|rupees?|rs\.?|%|\bin\s+(?:thousands?|millions?|billions?)"
-    r"|'000|\b(?:fy\s*20\d{2}|20\d{2}|1q|2q|3q|4q)\b|\b(?:million|billion|thousand)\b)",
+    r"|'000|\b(?:fy\s*20\d{2}|20\d{2}|[1-4]q|q[1-4])\b|\b(?:million|billion|thousand)\b)",
     re.IGNORECASE,
 )
-FOOTER_NOISE_PATTERN = re.compile(
-    r"^(?:\d{1,3}|page\s+\d+(?:\s+of\s+\d+)?|\d{1,3}\s+[a-z0-9.-]+\.[a-z]{2,})$",
+EXPLICIT_FOOTER_PATTERN = re.compile(
+    r"^(?:page\s+\d+(?:\s+of\s+\d+)?|"
+    r"\d{1,3}\s+[a-z0-9.-]+\.[a-z]{2,}|"
+    r"[a-z0-9.-]+\.[a-z]{2,}\s+\d{1,3}|"
+    r"(?:©|copyright)\b.*)$",
     re.IGNORECASE,
 )
+BARE_PAGE_NUMBER_PATTERN = re.compile(r"^\d{1,3}$")
+FOOTER_ZONE_MIN_Y_RATIO = 0.78
+BOTTOM_MARGIN_Y_RATIO = 0.88
+TIGHT_AXIS_GAP_PTS = 40.0
 QUERY_STOP_WORDS = frozenset(
     {
         "about",
@@ -202,11 +209,47 @@ def _extract_visual_text_blocks(page: pymupdf.Page) -> list[dict]:
     return blocks
 
 
-def _is_footer_noise(block: dict, page_rect: pymupdf.Rect) -> bool:
-    if block["rect"].y0 < page_rect.height * 0.78:
+def _is_footer_noise(
+    block: dict,
+    page_rect: pymupdf.Rect,
+    region: pymupdf.Rect | None = None,
+) -> bool:
+    """Distinguish genuine page footers from short financial axis/legend labels.
+
+    Uses both label context (explicit page/URL/copyright footers vs. bare 1–3 digit
+    page numbers) and spatial proximity to the visual region so short financial
+    labels (e.g., years, quarters, signed percentages, currency codes) near a chart
+    are preserved while bottom-margin page footers stay excluded.
+    """
+    rect = block["rect"]
+    if rect.y0 < page_rect.height * FOOTER_ZONE_MIN_Y_RATIO:
         return False
+
     text = block["text"].strip()
-    return bool(FOOTER_NOISE_PATTERN.match(text)) or len(text) <= 4
+    if not text:
+        return True
+
+    # Explicit page/URL/copyright footers are excluded anywhere in the lower footer zone.
+    if EXPLICIT_FOOTER_PATTERN.match(text):
+        return True
+
+    # Bare 1–3 digit integers in the bottom margin (away from the figure's immediate
+    # axis band) are treated as page numbers; 4-digit years, signed/percent tokens,
+    # quarters, and currency codes never match this pattern.
+    if BARE_PAGE_NUMBER_PATTERN.match(text):
+        in_bottom_margin = rect.y0 >= page_rect.height * BOTTOM_MARGIN_Y_RATIO
+        if region is None:
+            return in_bottom_margin
+        vertical_gap = rect.y0 - region.y1
+        horizontally_aligned = (
+            rect.x1 >= region.x0 - 30.0 and rect.x0 <= region.x1 + 30.0
+        )
+        if vertical_gap > BOTTOM_LABEL_MARGIN_PTS:
+            return True
+        if in_bottom_margin and (vertical_gap > TIGHT_AXIS_GAP_PTS or not horizontally_aligned):
+            return True
+
+    return False
 
 
 def _question_terms(question: str | None) -> set[str]:
@@ -245,7 +288,7 @@ def _expand_crop_with_context(
     # Iterate twice so a label slightly outside an already-absorbed callout stays intact.
     for _ in range(2):
         for idx, block in enumerate(text_blocks):
-            if idx in absorbed_indices or _is_footer_noise(block, page_rect):
+            if idx in absorbed_indices or _is_footer_noise(block, page_rect, region):
                 continue
             rect = block["rect"]
             text = block["text"]
@@ -309,7 +352,7 @@ def _expand_crop_with_context(
     # Pass 2: preserve top title / header strip above the figure when present.
     top_band_limit = page_rect.height * TOP_BANNER_MAX_Y_RATIO
     for idx, block in enumerate(text_blocks):
-        if idx in absorbed_indices or _is_footer_noise(block, page_rect):
+        if idx in absorbed_indices or _is_footer_noise(block, page_rect, region):
             continue
         rect = block["rect"]
         text = block["text"]

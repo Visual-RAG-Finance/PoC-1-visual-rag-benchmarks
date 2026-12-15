@@ -141,6 +141,8 @@ def run_experiment(
         "input_sha256": input_hashes,
     }
 
+    completed_case_ids: list[str] = []
+    blocked_case_id: str | None = None
     responses_path = run_dir / "responses.jsonl"
     with responses_path.open("w", encoding="utf-8", newline="\n") as out:
         out.write(
@@ -175,24 +177,40 @@ def run_experiment(
                 full_page = ask_image_pages(
                     case["question"], selected, documents, num_ctx=image_num_ctx
                 )
-                auto_crop = ask_cropped_image_pages(
-                    case["question"],
-                    selected,
-                    documents,
-                    num_ctx=image_num_ctx,
-                    dpi=SOURCE_DPI,
-                    save_images_dir=case_images_dir,
-                )
-                record = {
-                    **base_record,
-                    "full_page": full_page,
-                    "auto_crop": auto_crop,
-                    "status": (
-                        "blocked"
-                        if "blocked" in {full_page.get("status"), auto_crop.get("status")}
-                        else "compared"
-                    ),
-                }
+                if full_page.get("status") == "blocked":
+                    record = {
+                        **base_record,
+                        "full_page": full_page,
+                        "auto_crop": None,
+                        "status": "blocked",
+                        "blocked_stage": "full_page",
+                        "error": full_page.get("error"),
+                    }
+                else:
+                    auto_crop = ask_cropped_image_pages(
+                        case["question"],
+                        selected,
+                        documents,
+                        num_ctx=image_num_ctx,
+                        dpi=SOURCE_DPI,
+                        save_images_dir=case_images_dir,
+                    )
+                    if auto_crop.get("status") == "blocked":
+                        record = {
+                            **base_record,
+                            "full_page": full_page,
+                            "auto_crop": auto_crop,
+                            "status": "blocked",
+                            "blocked_stage": "auto_crop",
+                            "error": auto_crop.get("error"),
+                        }
+                    else:
+                        record = {
+                            **base_record,
+                            "full_page": full_page,
+                            "auto_crop": auto_crop,
+                            "status": "compared",
+                        }
             elif mode == "e5-route":
                 routed = route_and_answer(
                     case["question"],
@@ -213,8 +231,17 @@ def run_experiment(
             out.write(json.dumps(record) + "\n")
             out.flush()
             print(case["id"], record["status"], flush=True)
+            if record["status"] == "blocked":
+                blocked_case_id = case["id"]
+                break
+            completed_case_ids.append(case["id"])
 
+    exit_code = 1 if blocked_case_id is not None else 0
     run_meta["finished_utc"] = datetime.now(UTC).isoformat()
+    run_meta["exit_code"] = exit_code
+    run_meta["blocked"] = blocked_case_id is not None
+    run_meta["completed_case_ids"] = completed_case_ids
+    run_meta["blocked_case_id"] = blocked_case_id
     run_meta["responses_sha256"] = sha256(responses_path)
     (run_dir / "run.json").write_text(
         json.dumps(run_meta, indent=2) + "\n", encoding="utf-8"
@@ -256,7 +283,7 @@ def main() -> int:
     if args.image_num_ctx < 1:
         parser.error("Image context must be a positive integer.")
 
-    run_experiment(
+    run_dir = run_experiment(
         mode=args.mode,
         input_dir=args.input_dir,
         suite=args.suite,
@@ -267,7 +294,8 @@ def main() -> int:
         save_images=args.save_images,
         output_dir=args.output_dir,
     )
-    return 0
+    run_meta = json.loads((run_dir / "run.json").read_bytes())
+    return int(run_meta.get("exit_code", 0))
 
 
 if __name__ == "__main__":

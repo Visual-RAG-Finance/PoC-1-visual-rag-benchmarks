@@ -385,6 +385,10 @@ def _should_escalate_after_text(
 ) -> tuple[bool, list[str], str]:
     """Decide whether a text-first result should escalate to vision."""
     status = text_result.get("status")
+    if status == "blocked":
+        # Never bypass an execution failure by switching models, retrying, or lowering context.
+        return (False, ["text_request_blocked"], "")
+
     assessments = pre_decision["per_page_assessment"]
     cues = pre_decision["question_visual_cues"]
     missing_entities = pre_decision.get("missing_possessive_entities", [])
@@ -497,6 +501,7 @@ def route_and_answer(
                 **pre_decision,
                 "final_route": "none",
                 "escalated_after_text": False,
+                "execution_failed": False,
             },
         }
 
@@ -512,13 +517,21 @@ def route_and_answer(
             dpi=dpi,
             save_images_dir=save_images_dir,
         )
+        vision_blocked = vision_record.get("status") == "blocked"
+        vision_reasons = (
+            [*pre_decision["reasons"], "vision_request_blocked"]
+            if vision_blocked
+            else list(pre_decision["reasons"])
+        )
         return {
             **vision_record,
             "routing_decision": {
                 **pre_decision,
                 "final_route": "vision",
                 "escalated_after_text": False,
+                "execution_failed": vision_blocked,
                 "final_vision_strategy": vision_strategy if use_crops else "full_page_crops_disabled",
+                "reasons": vision_reasons,
             },
         }
 
@@ -529,12 +542,14 @@ def route_and_answer(
     )
 
     if not should_escalate:
+        text_blocked = text_record.get("status") == "blocked"
         return {
             **text_record,
             "routing_decision": {
                 **pre_decision,
                 "final_route": "text",
                 "escalated_after_text": False,
+                "execution_failed": text_blocked,
                 "reasons": [*pre_decision["reasons"], *post_reasons],
             },
         }
@@ -550,6 +565,10 @@ def route_and_answer(
         dpi=dpi,
         save_images_dir=save_images_dir,
     )
+    vision_blocked = vision_record.get("status") == "blocked"
+    final_reasons = [*pre_decision["reasons"], *post_reasons]
+    if vision_blocked:
+        final_reasons.append("vision_request_blocked")
     return {
         **vision_record,
         "text_attempt": text_record,
@@ -557,7 +576,8 @@ def route_and_answer(
             **pre_decision,
             "final_route": "vision",
             "escalated_after_text": True,
+            "execution_failed": vision_blocked,
             "final_vision_strategy": effective_strategy,
-            "reasons": [*pre_decision["reasons"], *post_reasons],
+            "reasons": final_reasons,
         },
     }
