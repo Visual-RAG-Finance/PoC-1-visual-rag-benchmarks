@@ -105,3 +105,10 @@ For each run, use [docs/RUN_WORKFLOW.md](docs/RUN_WORKFLOW.md). New run requests
    - Smoke-test changed CLI modules with `--help` (e.g., `python run_benchmark.py --help`, `python -m src.evaluation.benchmark --help`).
    - Run `git status -s` to ensure no PDFs, `tessdata/`, or `results/` outputs are staged.
 3. **When running an approved benchmark:** Follow [README.md](README.md) and [docs/HEM-AGENT-PROMPT.md](docs/HEM-AGENT-PROMPT.md) on a clean checkout of the agreed commit SHA, then submit `run.json`, `runner.log`, and `responses.jsonl` under `evidence/<run-id>/` on a separate results PR (leave scoring to the reviewer).
+
+## Private benchmark packs
+
+Follow [the external run guide](docs/EXTERNAL_RUN.md) for Phase 3.5 and E0.
+The external suite requires a reviewed manifest digest at run and evidence check.
+`src/evaluation/external.py` validates runtime fields and matches private keys
+offline. Keep private packs outside Git and never pass scoring keys to the reader.

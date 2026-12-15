@@ -7,6 +7,7 @@ import subprocess
 from pathlib import Path
 
 from src.core.config import OCR_SHA256, ROOT, SUITES, sha256
+from src.evaluation.external import load_external
 
 
 def approved_file(commit: str, paths: tuple[str, ...]) -> bytes:
@@ -25,7 +26,7 @@ def check_evidence(
     folder: Path, commit: str, suite: str, case: str | None = None,
     retrieve_only: bool = False, multiple_pages: bool = False,
     top_k: int = 3, answer_mode: str = "auto",
-    image_num_ctx: int = 8192,
+    image_num_ctx: int = 8192, manifest: Path | None = None, manifest_sha256: str | None = None,
 ) -> None:
     """Raise ValueError for incomplete evidence. Leave submitted files untouched."""
     import hashlib
@@ -33,11 +34,18 @@ def check_evidence(
     if not re.fullmatch(r"[0-9a-f]{40}", commit):
         raise ValueError("Use the full reviewed commit SHA from the run issue.")
     legacy = {"pilot": "inputs.json", "regression": "regression_inputs.json"}
-    paths = (f"data/suites/{SUITES[suite]}",)
-    if suite in legacy:
-        paths += (f"poc-visual/holdout/page_retrieval/{legacy[suite]}",)
-    manifest_bytes = approved_file(commit, paths)
-    manifest = json.loads(manifest_bytes)
+    if suite == "external":
+        if not manifest or not manifest_sha256 or top_k != 5 or not multiple_pages:
+            raise ValueError("External checks need a pinned manifest, top five and multiple pages.")
+        manifest_bytes, manifest = load_external(manifest, manifest_sha256)
+    else:
+        if manifest is not None or manifest_sha256 is not None:
+            raise ValueError("Only external checks accept manifest overrides.")
+        paths = (f"data/suites/{SUITES[suite]}",)
+        if suite in legacy:
+            paths += (f"poc-visual/holdout/page_retrieval/{legacy[suite]}",)
+        manifest_bytes = approved_file(commit, paths)
+        manifest = json.loads(manifest_bytes)
     runner_bytes = approved_file(commit, (
         "src/retrieval/page_retrieval.py",
         "poc-visual/holdout/page_retrieval/run_page_check.py",
@@ -81,8 +89,10 @@ def check_evidence(
     ).splitlines() if line.strip()]
     if not records or records[0].get("type") != "index":
         raise ValueError("The first response record must describe the index.")
+    if suite == "external" and records[0].get("manifest_sha256") != manifest_sha256:
+        raise ValueError("Index manifest mismatch.")
     documents = records[0]["documents"]
-    if suite == "capstone" and records[0].get("retrieve_only") is not retrieve_only:
+    if suite in ("capstone", "external") and records[0].get("retrieve_only") is not retrieve_only:
         raise ValueError("Index mode mismatch: retrieve_only")
     if "expected_total_pages" in manifest:
         total = sum(sum(doc["pages"].values()) for doc in documents)
@@ -103,7 +113,7 @@ def check_evidence(
     }
     for item in queries:
         label = item["case_id"]
-        if suite == "capstone" and not isinstance(item.get("candidates"), list):
+        if suite in ("capstone", "external") and not isinstance(item.get("candidates"), list):
             raise ValueError(f"{label} is missing a valid candidates list.")
         for field, expected, default in (
             ("top_k", top_k, 3), ("answer_mode", answer_mode, "auto"),
@@ -125,7 +135,8 @@ def check_evidence(
         if any(reply.get("status") == "blocked" or reply.get("error") for reply in replies):
             raise ValueError(f"{label} contains an execution error. Report it before any retry.")
         needs_raw = item.get("status") != "NOT_COVERED" or (
-            suite == "capstone" and answer_mode != "auto" and bool(item.get("candidates"))
+            suite in ("capstone", "external") and answer_mode != "auto"
+            and bool(item.get("candidates"))
         )
         if not retrieve_only and needs_raw and not any(
             isinstance(reply.get("raw_response"), dict) and reply["raw_response"]
@@ -138,7 +149,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path, help="Run folder or submitted evidence folder.")
     parser.add_argument("--commit", required=True)
-    parser.add_argument("--suite", choices=SUITES, required=True)
+    parser.add_argument("--suite", choices=(*SUITES, "external"), required=True)
+    parser.add_argument("--manifest", type=Path, help="External runtime JSON only.")
+    parser.add_argument("--manifest-sha256", help="Independently reviewed manifest digest.")
     parser.add_argument("--case")
     parser.add_argument("--retrieve-only", action="store_true")
     parser.add_argument("--multiple-pages", action="store_true")
@@ -152,7 +165,7 @@ def main() -> int:
             args.folder, args.commit, args.suite, args.case,
             args.retrieve_only, args.multiple_pages,
             args.top_k, args.answer_mode,
-            args.image_num_ctx,
+            args.image_num_ctx, args.manifest, args.manifest_sha256,
         )
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
         print(f"Evidence check failed: {error}")

@@ -7,6 +7,7 @@ from pathlib import Path
 from statistics import mean
 
 from src.core.config import DATA_DIR, sha256
+from src.evaluation.external import load_external, validate_key
 
 
 def retrieval_metrics(questions: list[dict], records: list[dict]) -> dict:
@@ -50,18 +51,28 @@ def retrieval_metrics(questions: list[dict], records: list[dict]) -> dict:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--responses", type=Path, required=True)
-    parser.add_argument("--questions", type=Path, default=DATA_DIR / "questions.json")
+    parser.add_argument("--questions", type=Path)
+    parser.add_argument("--manifest", type=Path, help="Required for external responses.")
     parser.add_argument("--output-dir", type=Path, required=True,
                         help="New directory; existing review work is never overwritten.")
     parser.add_argument("--retrieve-only", action="store_true")
     args = parser.parse_args()
     try:
-        questions = json.loads(args.questions.read_bytes())
         rows = [json.loads(line) for line in args.responses.read_text(
             encoding="utf-8").splitlines() if line.strip()]
         if not rows or rows[0].get("type") != "index":
             raise ValueError("Responses must begin with an index record.")
         index, queries = rows[0], rows[1:]
+        digest = index.get("manifest_sha256")
+        if digest or args.manifest:
+            if not (digest and args.manifest and args.questions):
+                raise ValueError("External scoring requires matching --manifest and --questions.")
+            _, data = load_external(args.manifest, digest)
+            questions = json.loads(args.questions.read_bytes())
+            validate_key(data, questions, index["documents"])
+        else:
+            args.questions = args.questions or DATA_DIR / "questions.json"
+            questions = json.loads(args.questions.read_bytes())
         if index.get("top_k") != 5:
             raise ValueError("Shared comparison requires five saved retrieval ranks.")
         if index.get("retrieve_only") is not args.retrieve_only:
@@ -76,6 +87,7 @@ def main() -> int:
         timings = [row["seconds_excluding_index"] for row in queries
                    if "seconds_excluding_index" in row]
         summary = {
+            **({"manifest_sha256": digest} if digest else {}),
             "responses_sha256": sha256(args.responses),
             "reference_sha256": sha256(args.questions),
             "answer_mode": index.get("answer_mode"),
@@ -106,7 +118,7 @@ def main() -> int:
                     "case_id": question["id"], "category": question["category"],
                     "runner_status": by_id[question["id"]]["status"],
                 } for question in questions)
-    except (OSError, ValueError, KeyError, TypeError) as error:
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
         print(f"Scoring preparation failed: {error}")
         return 1
     print("Retrieval metrics saved. QA judgments require human source review.")

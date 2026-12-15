@@ -14,13 +14,16 @@ from tempfile import mkdtemp
 
 from src.core.config import (
     OCR_SHA256,
-    PAGE_RETRIEVAL_RUNNER as RUNNER,
     RESULTS_DIR,
     ROOT,
     SUITES,
     SUITES_DIR,
     sha256,
 )
+from src.core.config import (
+    PAGE_RETRIEVAL_RUNNER as RUNNER,
+)
+from src.evaluation.external import load_external
 
 
 def git(*args: str) -> str:
@@ -30,7 +33,9 @@ def git(*args: str) -> str:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--commit", required=True, help="Full SHA of the reviewed commit.")
-    parser.add_argument("--suite", choices=SUITES, required=True)
+    parser.add_argument("--suite", choices=(*SUITES, "external"), required=True)
+    parser.add_argument("--manifest", type=Path, help="External runtime JSON only.")
+    parser.add_argument("--manifest-sha256", help="Independently reviewed manifest digest.")
     parser.add_argument("--input-dir", type=Path, required=True)
     parser.add_argument("--case", help="Run one question against the entire suite corpus.")
     parser.add_argument("--multiple-pages", action="store_true")
@@ -48,16 +53,27 @@ def main() -> int:
     if args.image_num_ctx != 8192 and (args.answer_mode != "image" or args.retrieve_only):
         parser.error("Custom image context requires image answer mode with model calls.")
 
-    if args.suite == "capstone" and (args.top_k != 5 or not args.multiple_pages):
-        parser.error("Capstone requires --top-k 5 --multiple-pages.")
+    if args.suite in ("capstone", "external") and (args.top_k != 5 or not args.multiple_pages):
+        parser.error(f"{args.suite.capitalize()} requires --top-k 5 --multiple-pages.")
 
     if not re.fullmatch(r"[0-9a-f]{40}", args.commit) or git("rev-parse", "HEAD") != args.commit:
         parser.error("Check out the reviewed commit and pass its full SHA.")
     if git("status", "--porcelain", "--untracked-files=all"):
         parser.error("Use a clean checkout. Review changes in a separate branch.")
 
-    manifest_path = SUITES_DIR / SUITES[args.suite]
-    manifest = json.loads(manifest_path.read_bytes())
+    if args.suite == "external":
+        if not args.manifest or not args.manifest_sha256:
+            parser.error("External runs require --manifest and --manifest-sha256.")
+        manifest_path = args.manifest.resolve()
+        try:
+            _, manifest = load_external(manifest_path, args.manifest_sha256)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+    else:
+        if args.manifest is not None or args.manifest_sha256 is not None:
+            parser.error("Only external runs accept manifest overrides.")
+        manifest_path = SUITES_DIR / SUITES[args.suite]
+        manifest = json.loads(manifest_path.read_bytes())
     case_ids = [case["id"] for case in manifest["questions"]]
     if args.case is not None and args.case not in case_ids:
         parser.error(f"Unknown case {args.case!r} for suite {args.suite}.")
@@ -70,7 +86,10 @@ def main() -> int:
     input_hashes = {}
     for filename, expected_hash in expected_inputs.items():
         try:
-            input_hashes[filename] = sha256(input_dir / filename)
+            path = (input_dir / filename).resolve()
+            if args.suite == "external" and not path.is_relative_to(input_dir):
+                parser.error("External input resolves outside the input directory.")
+            input_hashes[filename] = sha256(path)
         except OSError as error:
             parser.error(f"Cannot read {filename}: {error}")
         if input_hashes[filename] != expected_hash:
@@ -95,6 +114,8 @@ def main() -> int:
         "--answer-mode", args.answer_mode,
         "--image-num-ctx", str(args.image_num_ctx),
     ]
+    if args.suite == "external":
+        command.extend(("--manifest-sha256", args.manifest_sha256))
     if args.case is not None:
         command.extend(("--case", args.case))
     if args.multiple_pages:
@@ -118,7 +139,7 @@ def main() -> int:
             "sqlite": sqlite3.sqlite_version,
         },
         "runner_sha256": sha256(RUNNER),
-        "manifest_sha256": sha256(manifest_path),
+        "manifest_sha256": args.manifest_sha256 or sha256(manifest_path),
         "input_sha256": input_hashes,
     }
     log = run_dir / "runner.log"

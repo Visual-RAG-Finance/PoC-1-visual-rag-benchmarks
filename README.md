@@ -81,3 +81,10 @@ Set `main` to require an independent pull request approval if branch protection 
 - `python -m src.evaluation.holdout_retest --manifest data/holdout/cases.json --input-dir data/holdout --output results/holdout.jsonl` runs the legacy page-given retest. Use the holdout pack’s `source-pdfs/` and `tessdata/` folders.
 
 The reviewed-commit runner covers `pilot`, `regression`, and `capstone`. The standalone extraction and page-given scripts can still be run directly.
+
+## Private benchmark packs
+
+Follow [the external run guide](docs/EXTERNAL_RUN.md) for Phase 3.5 and E0.
+The external suite requires a reviewed manifest digest at run and evidence check.
+`src/evaluation/external.py` validates runtime fields and matches private keys
+offline. Keep private packs outside Git and never pass scoring keys to the reader.

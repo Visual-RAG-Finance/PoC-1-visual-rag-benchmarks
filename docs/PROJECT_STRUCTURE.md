@@ -205,3 +205,10 @@ The module `src/evaluation/check_evidence.py` reads the submitted run folder and
 [visual-findings.md](visual-findings.md) records the PoC verdict and separates known-evidence model reading from the integrated pilot and regression runs. [evidence/integrated-case-scores.csv](evidence/integrated-case-scores.csv) contains the eight final case scores and stage coverage. [evidence/baseline-model-scores.csv](evidence/baseline-model-scores.csv) preserves submitted and strict scores for the 32 earlier model records, with archive-relative source paths and raw-record hashes. [evidence/review-metrics.json](evidence/review-metrics.json) records derived counts and source archive checksums.
 
 These are reviewed summaries. Original committed response files and run metadata remain under `evidence/<run-id>/`; retained legacy archives remain separate. Documentation sign-off does not change the reviewed code commit or authorize another benchmark.
+
+## Private benchmark packs
+
+Follow [the external run guide](EXTERNAL_RUN.md) for Phase 3.5 and E0.
+The external suite requires a reviewed manifest digest at run and evidence check.
+`src/evaluation/external.py` validates runtime fields and matches private keys
+offline. Keep private packs outside Git and never pass scoring keys to the reader.
