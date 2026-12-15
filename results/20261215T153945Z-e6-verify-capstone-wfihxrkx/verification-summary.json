@@ -1,0 +1,41 @@
+{
+  "experiment": "E6_citation_and_claim_verification",
+  "suite": "capstone",
+  "source_responses_path": "D:\\y3\\rag\\ragLearn\\PoC-1-visual-rag-benchmarks\\evidence\\20261211T082222Z-capstone-0gntb5iv\\responses.jsonl",
+  "source_responses_sha256": "967481144396f7be7600632b8fee44560b485f205774944a101fc25cd20ec5d4",
+  "manifest_sha256": "69cc8de1935b3769d99f6bd820d38893e1c5134fc83195a0e0bc6b682d420393",
+  "input_sha256": {
+    "pdfs/2024-Annual-Comprehensive-Financial-Report.pdf": "951fa11812f5b69b502ad905c559395c76aee110a3b3fe2e35157c32506f6341",
+    "pdfs/2025032701037.pdf": "baed587307e00089d058c8f83e21e3482be415385c11b194bf6937a7638e92b7",
+    "pdfs/Annual-Audit-Report-2023-2024.pdf": "3d9e2a59bf6f10b3cbd150a2bd34e3212455a57bd65cf4960cbfaea16bfffc76",
+    "pdfs/FY24_Q4_Consolidated_Financial_Statements.pdf": "af9646018330484238d357f1168ae74194fd768f4ea9921e4b2828c88309320c",
+    "pdfs/MSC_General_Investor_Presentation_Fiscal_2024_Q4.pdf": "32bf1cd224fbeaf3eeb4cef040d68cf219178cc1b2f29fb799c22241e790ad43",
+    "pdfs/MSCI 2024 Annual Report.pdf": "bd7b5112b56b0215279e10fb672e43980e2f6f1c65f00c133ab0081992d1a2b3",
+    "pdfs/P1648071cc8a050af18c651fbf05a712e93.pdf": "a484412a657a75b09fa44ab6cd987cdc76b3ad5b8c332a136ea27213ee5aa332",
+    "tessdata/eng.traineddata": "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2"
+  },
+  "use_llm": true,
+  "verifier_model": "qwen3:4b",
+  "verifier_num_ctx": 8192,
+  "cases_verified": 4,
+  "citation_id_validity_counts": {
+    "valid": 1,
+    "refusal_nonstandard": 1,
+    "refusal_exact": 1,
+    "invalid_citation": 1
+  },
+  "claim_support_counts": {
+    "uncertain_needs_review": 1,
+    "not_applicable": 3
+  },
+  "needs_human_review_count": 2,
+  "started_utc": "2026-12-15T15:39:45.603370+00:00",
+  "finished_utc": "2026-12-15T15:41:14.182157+00:00",
+  "environment": {
+    "platform": "Windows-11-10.0.26300-SP0",
+    "python": "3.13.14",
+    "pymupdf": "2.2",
+    "sqlite": "3.50.4"
+  },
+  "verification_jsonl_sha256": "87ddfd93479b923968f0120e51f850a27a1f6d5d3a3ced6c89d0ebb16584a65f"
+}

@@ -14,7 +14,7 @@ __pycache__/
 /data/holdout/tessdata/
 /data/cases/storage/
 /runs/
-/results/*
+
 !/results/.gitkeep
 *.pdf
 !/data/pdfs/*.pdf
