@@ -648,6 +648,78 @@ def _build_e2_proposal_prompt(question: str, evidence_set: EvidenceSet) -> str:
     )
 
 
+def _extract_local_operand_context(body: str, span_start: int, span_end: int) -> str:
+    """Return ONLY the operand's own row/line and its applicable column/table headers.
+
+    Never borrows currency, scale, or period labels across blank-line boundaries
+    from unrelated tables or paragraphs, and never scans below the operand's line.
+    """
+    lines = body.splitlines(keepends=True)
+    if not lines:
+        return ""
+
+    offsets: list[tuple[int, int, str]] = []
+    cursor = 0
+    for raw in lines:
+        end = cursor + len(raw)
+        offsets.append((cursor, end, raw.rstrip("\r\n")))
+        cursor = end
+
+    target_idx = 0
+    for idx, (start, end, _) in enumerate(offsets):
+        if start <= span_start < end:
+            target_idx = idx
+            break
+
+    # Find contiguous non-blank block containing target_idx.
+    block_start = target_idx
+    while block_start > 0 and offsets[block_start - 1][2].strip():
+        block_start -= 1
+
+    target_line = offsets[target_idx][2]
+
+    # Case 1: Markdown table row — bind only to own cell, row label, own column header, and table title lines.
+    if "|" in target_line:
+        sep_idx: int | None = None
+        for idx in range(target_idx - 1, block_start - 1, -1):
+            stripped = offsets[idx][2].strip()
+            if "|" in stripped and set(stripped.replace("|", "").replace(":", "").replace(" ", "")) == {"-"}:
+                sep_idx = idx
+                break
+        if sep_idx is not None and sep_idx - 1 >= block_start:
+            header_line = offsets[sep_idx - 1][2]
+            header_cells = [c.strip() for c in header_line.strip().strip("|").split("|")]
+            row_cells = [c.strip() for c in target_line.strip().strip("|").split("|")]
+
+            # Determine column index containing span_start within target_line.
+            rel_pos = max(0, span_start - offsets[target_idx][0])
+            col_idx = target_line[:rel_pos].count("|") - (1 if target_line.lstrip().startswith("|") else 0)
+            col_idx = max(0, min(col_idx, len(row_cells) - 1)) if row_cells else 0
+
+            parts: list[str] = []
+            # Contiguous title/unit header lines above the table header within the same block.
+            for idx in range(block_start, sep_idx - 1):
+                parts.append(offsets[idx][2])
+            if col_idx < len(header_cells):
+                parts.append(header_cells[col_idx])
+            if row_cells:
+                parts.append(row_cells[0])
+                if col_idx < len(row_cells):
+                    parts.append(row_cells[col_idx])
+            return "\n".join(p for p in parts if p)
+
+    # Case 2: Plain-text table or paragraph — own line + header lines above it in the SAME block.
+    header_lines: list[str] = []
+    for idx in range(block_start, target_idx):
+        line_text = offsets[idx][2]
+        non_year_nums = [
+            m for m in extract_numeric_mentions(line_text) if not m["is_year_like"]
+        ]
+        if not non_year_nums:
+            header_lines.append(line_text)
+    return "\n".join([*header_lines, target_line])
+
+
 def _abstain_calculation(
     reason: str,
     proposal: CalculationProposal | None,
@@ -841,6 +913,8 @@ def run_e2_calculator(
                 operand_errors.append(f"ungrounded_quoted_span:{item.get('name')}")
 
             if span_verified:
+                local_context = _extract_local_operand_context(body, span_start, span_end)
+
                 # 1. Bind signed numeric value strictly to quoted_span.
                 try:
                     parsed_val = parse_signed_decimal(raw_val_str)
@@ -861,10 +935,10 @@ def run_e2_calculator(
                     else:
                         value_verified = True
 
-                # 2. Bind currency to quoted_span or unambiguous page context.
+                # 2. Bind currency to quoted_span or its applicable row/column/table header context.
                 norm_cur = normalize_currency(item.get("currency"))
                 span_currencies = extract_currencies(quoted_span)
-                page_currencies = extract_currencies(body)
+                local_currencies = extract_currencies(local_context)
                 if norm_cur is None:
                     operand_errors.append(f"missing_currency:{item.get('name')}")
                 elif span_currencies:
@@ -872,17 +946,17 @@ def run_e2_calculator(
                         currency_verified = True
                     else:
                         operand_errors.append(f"currency_mismatch_or_ambiguous_in_span:{item.get('name')}")
-                elif len(page_currencies) == 1 and norm_cur == page_currencies[0]:
+                elif len(local_currencies) == 1 and norm_cur == local_currencies[0]:
                     currency_verified = True
-                elif len(page_currencies) > 1:
+                elif len(local_currencies) > 1:
                     operand_errors.append(f"ambiguous_currency_context:{item.get('name')}")
                 else:
                     operand_errors.append(f"unverified_currency:{item.get('name')}")
 
-                # 3. Bind scale to quoted_span or unambiguous page context.
+                # 3. Bind scale to quoted_span or its applicable row/column/table header context.
                 norm_scl = normalize_scale(item.get("scale"))
                 span_scales = [s for s in extract_scales(quoted_span) if s != "units"]
-                page_scales = [s for s in extract_scales(body) if s != "units"]
+                local_scales = [s for s in extract_scales(local_context) if s != "units"]
                 if norm_scl is None:
                     operand_errors.append(f"missing_scale:{item.get('name')}")
                 elif span_scales:
@@ -890,19 +964,19 @@ def run_e2_calculator(
                         scale_verified = True
                     else:
                         operand_errors.append(f"scale_mismatch_or_ambiguous_in_span:{item.get('name')}")
-                elif len(page_scales) == 1 and norm_scl == page_scales[0]:
+                elif len(local_scales) == 1 and norm_scl == local_scales[0]:
                     scale_verified = True
-                elif len(page_scales) > 1:
+                elif len(local_scales) > 1:
                     operand_errors.append(f"ambiguous_scale_context:{item.get('name')}")
-                elif not page_scales and norm_scl == "units":
+                elif not local_scales and norm_scl == "units":
                     scale_verified = True
                 else:
                     operand_errors.append(f"unverified_scale:{item.get('name')}")
 
-                # 4. Bind period to quoted_span or unambiguous page context.
+                # 4. Bind period to quoted_span or its applicable row/column/table header context.
                 norm_per = normalize_period(item.get("period"))
                 span_periods = [p for p in extract_periods(quoted_span) if "-" not in p]
-                page_periods = [p for p in extract_periods(body) if "-" not in p]
+                local_periods = [p for p in extract_periods(local_context) if "-" not in p]
                 if norm_per is None:
                     operand_errors.append(f"missing_period:{item.get('name')}")
                 elif span_periods:
@@ -910,9 +984,9 @@ def run_e2_calculator(
                         period_verified = True
                     else:
                         operand_errors.append(f"period_mismatch_or_ambiguous_in_span:{item.get('name')}")
-                elif len(page_periods) == 1 and norm_per == page_periods[0]:
+                elif len(local_periods) == 1 and norm_per == local_periods[0]:
                     period_verified = True
-                elif len(page_periods) > 1:
+                elif len(local_periods) > 1:
                     operand_errors.append(f"ambiguous_period_context:{item.get('name')}")
                 else:
                     operand_errors.append(f"unverified_period:{item.get('name')}")
@@ -1232,6 +1306,7 @@ def observe_e6(
             seconds=elapsed,
             citation_protocol_status=stage1_status,
             claim_verdicts=None,
+            claim_level_coverage="not_applicable",
         )
     if stage1_status == "refusal_exact":
         return Observation(
@@ -1253,6 +1328,7 @@ def observe_e6(
             seconds=elapsed,
             citation_protocol_status=stage1_status,
             claim_verdicts=None,
+            claim_level_coverage="not_applicable",
         )
     if stage1_status == "refusal_nonstandard":
         return Observation(
@@ -1274,6 +1350,7 @@ def observe_e6(
             seconds=elapsed,
             citation_protocol_status=stage1_status,
             claim_verdicts=None,
+            claim_level_coverage="not_applicable",
         )
 
     # 2. Preserve per-claim supported / unsupported / unassessable outcomes and counts when available.
@@ -1283,6 +1360,7 @@ def observe_e6(
 
     claim_verdicts: list[dict[str, Any]] | None = None
     claim_counts: dict[str, int] | None = None
+    claim_level_coverage = "unavailable"
     if isinstance(raw_claim_verdicts, list) and raw_claim_verdicts:
         counts = {"supported": 0, "unsupported": 0, "unassessable": 0}
         normalized_claims: list[dict[str, Any]] = []
@@ -1303,6 +1381,7 @@ def observe_e6(
         if normalized_claims:
             claim_verdicts = normalized_claims
             claim_counts = counts
+            claim_level_coverage = "full"
 
     visual_unassessable = any(
         reason in {
@@ -1338,10 +1417,11 @@ def observe_e6(
         assessable = False
         assessability_reason = "; ".join(review_reasons)
     else:
+        claim_status = claim_support.get("status")
         disposition = raw.get("disposition")
-        if disposition == "supported":
+        if claim_status == "supported" or disposition == "supported":
             verdict = "supported"
-        elif disposition == "rejected_unsupported_claim":
+        elif claim_status == "unsupported" or disposition == "rejected_unsupported_claim":
             verdict = "unsupported"
         else:
             verdict = "unassessable"
@@ -1349,9 +1429,10 @@ def observe_e6(
         assessability_reason = (
             None
             if assessable
-            else ("; ".join(review_reasons) or f"insufficient_evidence:{disposition}")
+            else ("; ".join(review_reasons) or f"insufficient_evidence:{claim_status or disposition}")
         )
-        # Synthesize per-claim counts from unsupported_claims when verifier reported them.
+        # Default claim_verifier.py only returns partial unsupported_claims (not full per-claim verdicts).
+        # Preserve any reported unsupported claims without fabricating supported/unassessable counts.
         if isinstance(llm_assessment, dict) and isinstance(llm_assessment.get("unsupported_claims"), list):
             unsup = [str(c) for c in llm_assessment["unsupported_claims"] if str(c).strip()]
             if unsup:
@@ -1359,7 +1440,7 @@ def observe_e6(
                     {"claim": c, "verdict": "unsupported", "reason": llm_assessment.get("reason")}
                     for c in unsup
                 ]
-                claim_counts = {"supported": 0, "unsupported": len(unsup), "unassessable": 0}
+                claim_level_coverage = "unavailable_partial_unsupported_only"
 
     return Observation(
         subject_id=subject_id,
@@ -1380,4 +1461,5 @@ def observe_e6(
         seconds=elapsed,
         citation_protocol_status=stage1_status,
         claim_verdicts=claim_verdicts,
+        claim_level_coverage=claim_level_coverage,
     )

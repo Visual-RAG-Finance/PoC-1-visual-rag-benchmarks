@@ -1283,7 +1283,36 @@ def test_e2_abstains_when_currency_scale_or_period_unverifiable_or_ambiguous():
     assert calc.proposal is not None
     assert calc.proposal.operands[0]["currency_verified"] is False
 
-    # Ambiguous multi-period page where quoted_span omits the period must abstain.
+    # Ambiguous multi-period table header where quoted_span omits the period must abstain.
+    multi_body = "Alpha Corp (in USD millions)\n2023   2024\nRevenue   100   120\n"
+    multi_page = PageEvidence(
+        canonical_page_id="alpha::p2",
+        source="alpha",
+        page=2,
+        extraction_method="pymupdf_tesseract",
+        extraction_version="2.2",
+        route_hint="text",
+        body=multi_body,
+        body_sha256=hashlib.sha256(multi_body.encode("utf-8")).hexdigest(),
+        pdf_sha256="a" * 64,
+        usable_text=True,
+    )
+    multi_ev = select_evidence(
+        [
+            RankedPage(
+                canonical_page_id="alpha::p2",
+                source="alpha",
+                page=2,
+                rank=1,
+                strategy="bm25",
+                score=-1.5,
+                retrieval_seconds=0.001,
+            )
+        ],
+        {"alpha::p2": multi_page},
+        limit=3,
+    )
+
     def ambiguous_period_proposal(_payload: dict[str, Any]) -> dict[str, Any]:
         return {
             "message": {
@@ -1300,7 +1329,7 @@ def test_e2_abstains_when_currency_scale_or_period_unverifiable_or_ambiguous():
                                 "scale": "millions",
                                 "period": "2024",
                                 "evidence_id": "E1",
-                                "quoted_span": "120",  # no period in span, page has both 2023 & 2024
+                                "quoted_span": "120",  # no period in span, header has both 2023 & 2024
                             },
                             {
                                 "role": "baseline",
@@ -1310,7 +1339,7 @@ def test_e2_abstains_when_currency_scale_or_period_unverifiable_or_ambiguous():
                                 "scale": "millions",
                                 "period": "2023",
                                 "evidence_id": "E1",
-                                "quoted_span": "Revenue 2023: 100",
+                                "quoted_span": "100",
                             },
                         ],
                     }
@@ -1318,7 +1347,7 @@ def test_e2_abstains_when_currency_scale_or_period_unverifiable_or_ambiguous():
             }
         }
 
-    calc_ambig = run_e2_calculator("Difference?", evidence_set, proposal_caller=ambiguous_period_proposal)
+    calc_ambig = run_e2_calculator("Difference?", multi_ev, proposal_caller=ambiguous_period_proposal)
     assert calc_ambig.calculation_status == "abstention"
     assert calc_ambig.proposal is not None
     assert calc_ambig.proposal.operands[0]["period_verified"] is False
@@ -1479,6 +1508,201 @@ def test_e6_separates_citation_protocol_failure_from_semantic_support_and_preser
     assert obs_mixed.claim_counts == {"supported": 1, "unsupported": 0, "unassessable": 1}
     assert len(obs_mixed.claim_verdicts or []) == 2
     assert "unassessable" in (obs_mixed.assessability_reason or "").lower()
+
+
+def test_e2_abstains_when_metadata_belongs_to_another_table_or_paragraph():
+    """Gap 1 regression: a single matching label elsewhere on the page must not ground an operand."""
+    body = (
+        "Table 1 — Revenue Summary (in USD millions, FY2024)\n"
+        "Revenue: 120\n"
+        "\n"
+        "Table 2 — Operational Metrics\n"
+        "Active Stores: 50\n"
+        "New Stores: 10\n"
+    )
+    page = PageEvidence(
+        canonical_page_id="multi::p1",
+        source="multi",
+        page=1,
+        extraction_method="pymupdf_tesseract",
+        extraction_version="2.2",
+        route_hint="text",
+        body=body,
+        body_sha256=hashlib.sha256(body.encode("utf-8")).hexdigest(),
+        pdf_sha256="c" * 64,
+        usable_text=True,
+    )
+    ranked = [
+        RankedPage(
+            canonical_page_id="multi::p1",
+            source="multi",
+            page=1,
+            rank=1,
+            strategy="bm25",
+            score=-1.0,
+            retrieval_seconds=0.001,
+        )
+    ]
+    ev_set = select_evidence(ranked, {"multi::p1": page}, limit=3)
+
+    def cross_table_proposal(_payload: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "message": {
+                "content": json.dumps(
+                    {
+                        "is_calculation": True,
+                        "operation": "sum",
+                        "operands": [
+                            {
+                                "role": "term_1",
+                                "name": "Active Stores",
+                                "raw_value": "50",
+                                "currency": "USD",  # belongs to Table 1, NOT Table 2!
+                                "scale": "millions",  # belongs to Table 1, NOT Table 2!
+                                "period": "2024",  # belongs to Table 1, NOT Table 2!
+                                "evidence_id": "E1",
+                                "quoted_span": "Active Stores: 50",
+                            },
+                            {
+                                "role": "term_2",
+                                "name": "New Stores",
+                                "raw_value": "10",
+                                "currency": "USD",
+                                "scale": "millions",
+                                "period": "2024",
+                                "evidence_id": "E1",
+                                "quoted_span": "New Stores: 10",
+                            },
+                        ],
+                    }
+                )
+            }
+        }
+
+    calc = run_e2_calculator("Sum active and new stores.", ev_set, proposal_caller=cross_table_proposal)
+    assert calc.calculation_status == "abstention"
+    assert calc.proposal is not None
+    op0 = calc.proposal.operands[0]
+    assert op0["span_verified"] is True
+    assert op0["value_verified"] is True
+    assert op0["currency_verified"] is False
+    assert op0["scale_verified"] is False
+    assert op0["period_verified"] is False
+
+
+def test_e6_against_actual_default_claim_verifier_contract(monkeypatch):
+    """Gap 2 regression: exercise real src.retrieval.claim_verifier.verify_response contract."""
+    import src.retrieval.claim_verifier as cv
+
+    # Realistic >=30-word digital financial page so claim_verifier does not flag sparse text.
+    body = (
+        "Alpha Corp Consolidated Statement of Operations for the Fiscal Year Ended December 31, 2024 "
+        "(amounts in USD millions). Total consolidated revenue increased from 100 in 2023 to 120 in 2024 "
+        "driven by enterprise subscriptions and recurring services across North America and Europe. "
+        "Operating income reached 35 and net income was 30 for fiscal year 2024."
+    )
+    page = PageEvidence(
+        canonical_page_id="alpha::p1",
+        source="alpha",
+        page=1,
+        extraction_method="pymupdf_tesseract",
+        extraction_version="2.2",
+        route_hint="text",
+        body=body,
+        body_sha256=hashlib.sha256(body.encode("utf-8")).hexdigest(),
+        pdf_sha256="a" * 64,
+        usable_text=True,
+    )
+    ranked = [
+        RankedPage(
+            canonical_page_id="alpha::p1",
+            source="alpha",
+            page=1,
+            rank=1,
+            strategy="bm25",
+            score=-1.5,
+            retrieval_seconds=0.001,
+        )
+    ]
+    evidence_set = select_evidence(ranked, {"alpha::p1": page}, limit=3)
+
+    # 1. Supported answer via real verify_response (mocking only Ollama HTTP call)
+    monkeypatch.setattr(
+        cv,
+        "post_chat",
+        lambda _payload: {
+            "message": {
+                "content": json.dumps(
+                    {
+                        "verdict": "supported",
+                        "unsupported_claims": [],
+                        "reason": "Revenue 2024: 120 in USD millions appears on E1.",
+                    }
+                )
+            }
+        },
+    )
+    obs_sup = observe_e6(
+        "reader",
+        "What was Alpha Corp's revenue in 2024?",
+        {"answer": "Alpha Corp revenue was $120 million in 2024.", "evidence_ids": ["E1"]},
+        evidence_set,
+        e6_verifier="local_llm",
+    )
+    assert obs_sup.verification_status == "assessed"
+    assert obs_sup.citation_protocol_status == "valid"
+    assert obs_sup.verdict == "supported"
+    assert obs_sup.claim_level_coverage == "unavailable"
+    assert obs_sup.claim_counts is None
+
+    # 2. Unsupported answer with partial unsupported_claims list via real verify_response
+    monkeypatch.setattr(
+        cv,
+        "post_chat",
+        lambda _payload: {
+            "message": {
+                "content": json.dumps(
+                    {
+                        "verdict": "unsupported",
+                        "unsupported_claims": ["Revenue was $999 million in 2024."],
+                        "reason": "E1 reports 120, not 999.",
+                    }
+                )
+            }
+        },
+    )
+    obs_unsup = observe_e6(
+        "reader",
+        "What was Alpha Corp's revenue in 2024?",
+        {"answer": "Alpha Corp revenue was $999 million in 2024.", "evidence_ids": ["E1"]},
+        evidence_set,
+        e6_verifier="local_llm",
+    )
+    assert obs_unsup.verification_status == "assessed"
+    assert obs_unsup.citation_protocol_status == "valid"
+    assert obs_unsup.verdict == "unsupported"
+    assert obs_unsup.claim_level_coverage == "unavailable_partial_unsupported_only"
+    assert obs_unsup.claim_counts is None
+    assert obs_unsup.claim_verdicts == [
+        {
+            "claim": "Revenue was $999 million in 2024.",
+            "verdict": "unsupported",
+            "reason": "E1 reports 120, not 999.",
+        }
+    ]
+
+    # 3. Citation protocol failure (invalid ID E9) via real verify_response
+    obs_proto = observe_e6(
+        "reader",
+        "What was Alpha Corp's revenue in 2024?",
+        {"answer": "Alpha Corp revenue was $120 million in 2024.", "evidence_ids": ["E9"]},
+        evidence_set,
+        e6_verifier="local_llm",
+    )
+    assert obs_proto.verification_status == "assessed"
+    assert obs_proto.citation_protocol_status == "invalid_citation"
+    assert obs_proto.verdict == "not_applicable"
+    assert obs_proto.claim_level_coverage == "not_applicable"
 
 
 def test_coordinator_cli_help_and_invalid_config_rejection():
