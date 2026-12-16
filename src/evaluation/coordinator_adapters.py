@@ -648,11 +648,16 @@ def _build_e2_proposal_prompt(question: str, evidence_set: EvidenceSet) -> str:
     )
 
 
-def _extract_local_operand_context(body: str, span_start: int, span_end: int) -> str:
-    """Return ONLY the operand's own row/line and its applicable column/table headers.
+def _has_non_year_numbers(text: str) -> bool:
+    return any(not m["is_year_like"] for m in extract_numeric_mentions(text))
 
-    Never borrows currency, scale, or period labels across blank-line boundaries
-    from unrelated tables or paragraphs, and never scans below the operand's line.
+
+def _extract_local_operand_context(body: str, span_start: int, span_end: int) -> str:
+    """Return ONLY the operand's own row/line and its directly linked headers.
+
+    Never borrows currency, scale, or period labels across blank lines, across
+    another Markdown table, or across preceding data rows belonging to a
+    different table or paragraph.
     """
     lines = body.splitlines(keepends=True)
     if not lines:
@@ -671,35 +676,39 @@ def _extract_local_operand_context(body: str, span_start: int, span_end: int) ->
             target_idx = idx
             break
 
-    # Find contiguous non-blank block containing target_idx.
-    block_start = target_idx
-    while block_start > 0 and offsets[block_start - 1][2].strip():
-        block_start -= 1
-
     target_line = offsets[target_idx][2]
 
-    # Case 1: Markdown table row — bind only to own cell, row label, own column header, and table title lines.
+    # Case 1: Markdown table row — bind only to own cell, row label, own column header,
+    # and contiguous non-pipe, non-numeric title/unit lines immediately above THIS table.
     if "|" in target_line:
         sep_idx: int | None = None
-        for idx in range(target_idx - 1, block_start - 1, -1):
+        for idx in range(target_idx - 1, -1, -1):
             stripped = offsets[idx][2].strip()
-            if "|" in stripped and set(stripped.replace("|", "").replace(":", "").replace(" ", "")) == {"-"}:
+            if not stripped or "|" not in stripped:
+                break
+            if set(stripped.replace("|", "").replace(":", "").replace(" ", "")) == {"-"}:
                 sep_idx = idx
                 break
-        if sep_idx is not None and sep_idx - 1 >= block_start:
+        if sep_idx is not None and sep_idx - 1 >= 0 and "|" in offsets[sep_idx - 1][2]:
             header_line = offsets[sep_idx - 1][2]
             header_cells = [c.strip() for c in header_line.strip().strip("|").split("|")]
             row_cells = [c.strip() for c in target_line.strip().strip("|").split("|")]
 
-            # Determine column index containing span_start within target_line.
             rel_pos = max(0, span_start - offsets[target_idx][0])
             col_idx = target_line[:rel_pos].count("|") - (1 if target_line.lstrip().startswith("|") else 0)
             col_idx = max(0, min(col_idx, len(row_cells) - 1)) if row_cells else 0
 
-            parts: list[str] = []
-            # Contiguous title/unit header lines above the table header within the same block.
-            for idx in range(block_start, sep_idx - 1):
-                parts.append(offsets[idx][2])
+            # Walk upward from immediately above the table header; stop at blank line,
+            # any previous Markdown table row ('|'), or any preceding numeric data row.
+            title_lines: list[str] = []
+            for idx in range(sep_idx - 2, -1, -1):
+                line_text = offsets[idx][2]
+                if not line_text.strip() or "|" in line_text or _has_non_year_numbers(line_text):
+                    break
+                title_lines.append(line_text)
+            title_lines.reverse()
+
+            parts: list[str] = [*title_lines]
             if col_idx < len(header_cells):
                 parts.append(header_cells[col_idx])
             if row_cells:
@@ -708,15 +717,26 @@ def _extract_local_operand_context(body: str, span_start: int, span_end: int) ->
                     parts.append(row_cells[col_idx])
             return "\n".join(p for p in parts if p)
 
-    # Case 2: Plain-text table or paragraph — own line + header lines above it in the SAME block.
+    # Case 2: Plain-text table or paragraph — climb past contiguous sibling data rows
+    # of the current table into its immediate header band, then STOP at any blank line,
+    # pipe table row, or preceding data row from an earlier table/paragraph.
     header_lines: list[str] = []
-    for idx in range(block_start, target_idx):
+    in_header_band = False
+    for idx in range(target_idx - 1, -1, -1):
         line_text = offsets[idx][2]
-        non_year_nums = [
-            m for m in extract_numeric_mentions(line_text) if not m["is_year_like"]
-        ]
-        if not non_year_nums:
+        if not line_text.strip() or "|" in line_text:
+            break
+        has_nums = _has_non_year_numbers(line_text)
+        if not in_header_band:
+            if has_nums:
+                continue
+            in_header_band = True
             header_lines.append(line_text)
+        else:
+            if has_nums:
+                break
+            header_lines.append(line_text)
+    header_lines.reverse()
     return "\n".join([*header_lines, target_line])
 
 

@@ -1590,6 +1590,104 @@ def test_e2_abstains_when_metadata_belongs_to_another_table_or_paragraph():
     assert op0["period_verified"] is False
 
 
+@pytest.mark.parametrize(
+    "body,quoted_span",
+    [
+        (
+            "Revenue Summary (in USD millions, FY2024)\n"
+            "Revenue: 120\n"
+            "Operational Metrics\n"
+            "Active Stores: 50\n"
+            "New Stores: 10\n",
+            "Active Stores: 50",
+        ),
+        (
+            "Revenue Summary (in USD millions, FY2024)\n"
+            "| Metric | 2024 |\n"
+            "| --- | --- |\n"
+            "| Revenue | 120 |\n"
+            "Operational Metrics\n"
+            "| Metric | Count |\n"
+            "| --- | --- |\n"
+            "| Active Stores | 50 |\n"
+            "| New Stores | 10 |\n",
+            "50",
+        ),
+    ],
+    ids=["adjacent_plain_text_tables", "adjacent_markdown_tables"],
+)
+def test_e2_abstains_on_adjacent_tables_without_blank_line(body: str, quoted_span: str):
+    """Final E2 regression: adjacent tables with no blank line must not borrow Table 1 metadata."""
+    page = PageEvidence(
+        canonical_page_id="adj::p1",
+        source="adj",
+        page=1,
+        extraction_method="pymupdf_tesseract",
+        extraction_version="2.2",
+        route_hint="text",
+        body=body,
+        body_sha256=hashlib.sha256(body.encode("utf-8")).hexdigest(),
+        pdf_sha256="d" * 64,
+        usable_text=True,
+    )
+    ranked = [
+        RankedPage(
+            canonical_page_id="adj::p1",
+            source="adj",
+            page=1,
+            rank=1,
+            strategy="bm25",
+            score=-1.0,
+            retrieval_seconds=0.001,
+        )
+    ]
+    ev_set = select_evidence(ranked, {"adj::p1": page}, limit=3)
+
+    def borrowing_proposal(_payload: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "message": {
+                "content": json.dumps(
+                    {
+                        "is_calculation": True,
+                        "operation": "sum",
+                        "operands": [
+                            {
+                                "role": "term_1",
+                                "name": "Active Stores",
+                                "raw_value": "50",
+                                "currency": "USD",  # from Table 1!
+                                "scale": "millions",  # from Table 1!
+                                "period": "2024",  # from Table 1!
+                                "evidence_id": "E1",
+                                "quoted_span": quoted_span,
+                            },
+                            {
+                                "role": "term_2",
+                                "name": "New Stores",
+                                "raw_value": "10",
+                                "currency": "USD",
+                                "scale": "millions",
+                                "period": "2024",
+                                "evidence_id": "E1",
+                                "quoted_span": "10",
+                            },
+                        ],
+                    }
+                )
+            }
+        }
+
+    calc = run_e2_calculator("Sum active and new stores.", ev_set, proposal_caller=borrowing_proposal)
+    assert calc.calculation_status == "abstention"
+    assert calc.proposal is not None
+    op0 = calc.proposal.operands[0]
+    assert op0["span_verified"] is True
+    assert op0["value_verified"] is True
+    assert op0["currency_verified"] is False
+    assert op0["scale_verified"] is False
+    assert op0["period_verified"] is False
+
+
 def test_e6_against_actual_default_claim_verifier_contract(monkeypatch):
     """Gap 2 regression: exercise real src.retrieval.claim_verifier.verify_response contract."""
     import src.retrieval.claim_verifier as cv
