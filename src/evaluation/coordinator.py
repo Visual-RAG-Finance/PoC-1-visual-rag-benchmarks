@@ -379,6 +379,14 @@ def run_experiment(
                         "configuration_sha256": config_record["configuration_sha256"],
                         "extraction": extraction_meta,
                         "extraction_seconds": extraction_seconds,
+                        "page_fingerprints": [
+                            {
+                                "page_id": p.canonical_page_id,
+                                "route": p.route_hint,
+                                "body_sha256": p.body_sha256,
+                            }
+                            for p in pages
+                        ],
                         "retrieval": retrieval_meta,
                         "documents": index_stats,
                     }
