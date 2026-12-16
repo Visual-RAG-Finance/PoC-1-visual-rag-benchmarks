@@ -108,6 +108,11 @@ For each run, use [docs/RUN_WORKFLOW.md](docs/RUN_WORKFLOW.md). New run requests
 
 ## Private benchmark packs
 
+For Story 1 Phase 5.3 configuration changes or review, read
+[the configuration contract](docs/PHASE5_3_CONFIGURATION.md).
+`src/core/experiment_config.py` validates and records independent E1–E7 controls
+without runner wiring. Keep the legacy entrypoints unchanged; Phase 5.4 is separate.
+
 Follow [the external run guide](docs/EXTERNAL_RUN.md) for Phase 3.5 and E0.
 The external suite requires a reviewed manifest digest at run and evidence check.
 `src/evaluation/external.py` validates runtime fields and matches private keys
