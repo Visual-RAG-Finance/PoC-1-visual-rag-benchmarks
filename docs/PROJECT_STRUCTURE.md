@@ -208,15 +208,19 @@ These are reviewed summaries. Original committed response files and run metadata
 
 ## Private benchmark packs
 
-### Phase 5.3 configuration layer
+### Phase 5.3 configuration layer & Phase 5.4 coordinator
 
 `src/core/experiment_config.py` owns static E1–E7 configuration parsing,
 dependency checks and canonical configuration records. Its CLI only validates
 and prints metadata. `tests/test_experiment_config.py` covers this contract.
 Read [PHASE5_3_CONFIGURATION.md](PHASE5_3_CONFIGURATION.md) for execution-path
 distinctions, formal/diagnostic policies, examples and pending runtime checks.
-Existing benchmark/finance/retrieval/vision modules are unchanged; coordinator
-dispatch and runner integration remain Phase 5.4 work.
+
+Phase 5.4 adds the experiment coordinator and injectable E1–E7 stage adapters
+in `src/evaluation/coordinator.py`, `src/evaluation/coordinator_adapters.py`,
+and `src/evaluation/coordinator_types.py` (tested by `tests/test_coordinator.py`),
+preserving the unchanged legacy E0 bypass (`run_benchmark.py` /
+`src/evaluation/benchmark.py`) and distinct coordinator all-off control.
 
 Follow [the external run guide](EXTERNAL_RUN.md) for Phase 3.5 and E0.
 The external suite requires a reviewed manifest digest at run and evidence check.
