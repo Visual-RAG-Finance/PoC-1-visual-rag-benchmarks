@@ -30,7 +30,17 @@ from src.evaluation.coordinator_types import (
 )
 from src.finance.calculator import SUPPORTED_OPERATIONS, FinancialOperand, calculate
 from src.finance.docling_compare import build_docling_converter, extract_docling_page
-from src.finance.types import EvidenceRef
+from src.finance.types import (
+    EvidenceRef,
+    extract_currencies,
+    extract_numeric_mentions,
+    extract_periods,
+    extract_scales,
+    normalize_currency,
+    normalize_period,
+    normalize_scale,
+    parse_signed_decimal,
+)
 from src.finance.validator import validate_financial_answer
 from src.retrieval.bge_m3_retrieval import (
     BGE_M3_MODEL,
@@ -803,31 +813,124 @@ def run_e2_calculator(
             continue
         ev_id = str(item.get("evidence_id") or "").strip()
         quoted_span = str(item.get("quoted_span") or "")
+        raw_val_str = str(item.get("raw_value") or "")
         selected_page = by_id.get(ev_id)
         span_start = -1
         span_end = -1
         span_verified = False
+        value_verified = False
+        currency_verified = False
+        scale_verified = False
+        period_verified = False
+        operand_errors: list[str] = []
 
         if selected_page is None:
-            ungrounded_reasons.append(f"unknown_evidence_id:{ev_id}")
+            operand_errors.append(f"unknown_evidence_id:{ev_id}")
         elif not selected_page.page.usable_text or not selected_page.page.body.strip():
-            ungrounded_reasons.append(f"unusable_or_image_only_text:{ev_id}")
+            operand_errors.append(f"unusable_or_image_only_text:{ev_id}")
         elif not quoted_span.strip():
-            ungrounded_reasons.append(f"missing_quoted_span:{item.get('name')}")
+            operand_errors.append(f"missing_quoted_span:{item.get('name')}")
         else:
-            pos = selected_page.page.body.find(quoted_span)
+            body = selected_page.page.body
+            pos = body.find(quoted_span)
             if pos >= 0:
                 span_start = pos
                 span_end = pos + len(quoted_span)
                 span_verified = True
             else:
-                ungrounded_reasons.append(f"ungrounded_quoted_span:{item.get('name')}")
+                operand_errors.append(f"ungrounded_quoted_span:{item.get('name')}")
+
+            if span_verified:
+                # 1. Bind signed numeric value strictly to quoted_span.
+                try:
+                    parsed_val = parse_signed_decimal(raw_val_str)
+                except (TypeError, ValueError):
+                    parsed_val = None
+                    operand_errors.append(f"invalid_raw_value:{item.get('name')}")
+
+                span_mentions = [
+                    m for m in extract_numeric_mentions(quoted_span) if not m["is_year_like"]
+                ]
+                if parsed_val is not None:
+                    matching_mentions = [m for m in span_mentions if m["decimal"] == parsed_val]
+                    distinct_span_vals = {m["decimal"] for m in span_mentions}
+                    if not matching_mentions:
+                        operand_errors.append(f"value_not_grounded_in_quoted_span:{item.get('name')}")
+                    elif len(distinct_span_vals) > 1:
+                        operand_errors.append(f"ambiguous_values_in_quoted_span:{item.get('name')}")
+                    else:
+                        value_verified = True
+
+                # 2. Bind currency to quoted_span or unambiguous page context.
+                norm_cur = normalize_currency(item.get("currency"))
+                span_currencies = extract_currencies(quoted_span)
+                page_currencies = extract_currencies(body)
+                if norm_cur is None:
+                    operand_errors.append(f"missing_currency:{item.get('name')}")
+                elif span_currencies:
+                    if norm_cur in span_currencies and len(span_currencies) == 1:
+                        currency_verified = True
+                    else:
+                        operand_errors.append(f"currency_mismatch_or_ambiguous_in_span:{item.get('name')}")
+                elif len(page_currencies) == 1 and norm_cur == page_currencies[0]:
+                    currency_verified = True
+                elif len(page_currencies) > 1:
+                    operand_errors.append(f"ambiguous_currency_context:{item.get('name')}")
+                else:
+                    operand_errors.append(f"unverified_currency:{item.get('name')}")
+
+                # 3. Bind scale to quoted_span or unambiguous page context.
+                norm_scl = normalize_scale(item.get("scale"))
+                span_scales = [s for s in extract_scales(quoted_span) if s != "units"]
+                page_scales = [s for s in extract_scales(body) if s != "units"]
+                if norm_scl is None:
+                    operand_errors.append(f"missing_scale:{item.get('name')}")
+                elif span_scales:
+                    if norm_scl in span_scales and len(span_scales) == 1:
+                        scale_verified = True
+                    else:
+                        operand_errors.append(f"scale_mismatch_or_ambiguous_in_span:{item.get('name')}")
+                elif len(page_scales) == 1 and norm_scl == page_scales[0]:
+                    scale_verified = True
+                elif len(page_scales) > 1:
+                    operand_errors.append(f"ambiguous_scale_context:{item.get('name')}")
+                elif not page_scales and norm_scl == "units":
+                    scale_verified = True
+                else:
+                    operand_errors.append(f"unverified_scale:{item.get('name')}")
+
+                # 4. Bind period to quoted_span or unambiguous page context.
+                norm_per = normalize_period(item.get("period"))
+                span_periods = [p for p in extract_periods(quoted_span) if "-" not in p]
+                page_periods = [p for p in extract_periods(body) if "-" not in p]
+                if norm_per is None:
+                    operand_errors.append(f"missing_period:{item.get('name')}")
+                elif span_periods:
+                    if norm_per in span_periods and len(span_periods) == 1:
+                        period_verified = True
+                    else:
+                        operand_errors.append(f"period_mismatch_or_ambiguous_in_span:{item.get('name')}")
+                elif len(page_periods) == 1 and norm_per == page_periods[0]:
+                    period_verified = True
+                elif len(page_periods) > 1:
+                    operand_errors.append(f"ambiguous_period_context:{item.get('name')}")
+                else:
+                    operand_errors.append(f"unverified_period:{item.get('name')}")
+
+        all_grounded = (
+            span_verified
+            and value_verified
+            and currency_verified
+            and scale_verified
+            and period_verified
+        )
+        ungrounded_reasons.extend(operand_errors)
 
         grounded_operands.append(
             {
                 "role": str(item.get("role") or ""),
                 "name": str(item.get("name") or ""),
-                "raw_value": str(item.get("raw_value") or ""),
+                "raw_value": raw_val_str,
                 "currency": item.get("currency"),
                 "scale": item.get("scale"),
                 "period": item.get("period"),
@@ -836,13 +939,18 @@ def run_e2_calculator(
                 "span_start": span_start if span_verified else None,
                 "span_end": span_end if span_verified else None,
                 "span_verified": span_verified,
+                "value_verified": value_verified,
+                "currency_verified": currency_verified,
+                "scale_verified": scale_verified,
+                "period_verified": period_verified,
+                "grounding_errors": operand_errors,
             }
         )
-        if span_verified and selected_page is not None:
+        if all_grounded and selected_page is not None:
             calc_operands.append(
                 FinancialOperand(
                     name=str(item.get("name") or item.get("role") or "operand"),
-                    raw_value=str(item.get("raw_value") or ""),
+                    raw_value=raw_val_str,
                     currency=item.get("currency"),
                     scale=item.get("scale"),
                     period=item.get("period"),
@@ -1075,6 +1183,8 @@ def observe_e6(
         )
 
     elapsed = round(perf_counter() - t0, 6)
+    citation_check = raw.get("citation_id_validity") or {}
+    stage1_status = citation_check.get("status")
     claim_support = raw.get("claim_support") or {}
     llm_assessment = claim_support.get("llm_assessment")
     if isinstance(llm_assessment, dict) and llm_assessment.get("status") != "ok":
@@ -1095,9 +1205,105 @@ def observe_e6(
             raw_verifier_reply=raw,
             error=str(llm_assessment.get("error") or f"llm_verifier_{llm_assessment.get('status')}"),
             seconds=elapsed,
+            citation_protocol_status=stage1_status,
+            claim_verdicts=None,
         )
 
     review_reasons = list(claim_support.get("review_reasons") or [])
+
+    # 1. Citation protocol failures and refusals are recorded separately from semantic support.
+    if stage1_status in {"invalid_citation", "invalid_response"}:
+        return Observation(
+            subject_id=subject_id,
+            checker="e6",
+            checker_version="e6_claim_verifier_v1",
+            checker_settings=settings,
+            verification_status="assessed",
+            verdict="not_applicable",
+            flags=[{"reason": f"citation_protocol:{stage1_status}"}],
+            claim_counts=None,
+            evidence_modality=modality,
+            evidence_refs=refs_meta,
+            assessable=False,
+            assessability_reason=f"citation_protocol_failure:{stage1_status}",
+            needs_human_review=bool(raw.get("needs_human_review", False)),
+            raw_verifier_reply=raw,
+            error=None,
+            seconds=elapsed,
+            citation_protocol_status=stage1_status,
+            claim_verdicts=None,
+        )
+    if stage1_status == "refusal_exact":
+        return Observation(
+            subject_id=subject_id,
+            checker="e6",
+            checker_version="e6_claim_verifier_v1",
+            checker_settings=settings,
+            verification_status="assessed",
+            verdict="refusal_exact",
+            flags=[],
+            claim_counts=None,
+            evidence_modality=modality,
+            evidence_refs=refs_meta,
+            assessable=True,
+            assessability_reason=None,
+            needs_human_review=False,
+            raw_verifier_reply=raw,
+            error=None,
+            seconds=elapsed,
+            citation_protocol_status=stage1_status,
+            claim_verdicts=None,
+        )
+    if stage1_status == "refusal_nonstandard":
+        return Observation(
+            subject_id=subject_id,
+            checker="e6",
+            checker_version="e6_claim_verifier_v1",
+            checker_settings=settings,
+            verification_status="assessed",
+            verdict="not_applicable",
+            flags=[{"reason": "citation_protocol:refusal_nonstandard"}],
+            claim_counts=None,
+            evidence_modality=modality,
+            evidence_refs=refs_meta,
+            assessable=False,
+            assessability_reason="citation_protocol_failure:refusal_nonstandard",
+            needs_human_review=True,
+            raw_verifier_reply=raw,
+            error=None,
+            seconds=elapsed,
+            citation_protocol_status=stage1_status,
+            claim_verdicts=None,
+        )
+
+    # 2. Preserve per-claim supported / unsupported / unassessable outcomes and counts when available.
+    raw_claim_verdicts = claim_support.get("claim_verdicts")
+    if raw_claim_verdicts is None and isinstance(llm_assessment, dict):
+        raw_claim_verdicts = llm_assessment.get("claim_verdicts")
+
+    claim_verdicts: list[dict[str, Any]] | None = None
+    claim_counts: dict[str, int] | None = None
+    if isinstance(raw_claim_verdicts, list) and raw_claim_verdicts:
+        counts = {"supported": 0, "unsupported": 0, "unassessable": 0}
+        normalized_claims: list[dict[str, Any]] = []
+        for entry in raw_claim_verdicts:
+            if not isinstance(entry, dict):
+                continue
+            c_verdict = str(entry.get("verdict") or "unassessable")
+            if c_verdict not in counts:
+                c_verdict = "unassessable"
+            counts[c_verdict] += 1
+            normalized_claims.append(
+                {
+                    "claim": str(entry.get("claim") or ""),
+                    "verdict": c_verdict,
+                    "reason": entry.get("reason"),
+                }
+            )
+        if normalized_claims:
+            claim_verdicts = normalized_claims
+            claim_counts = counts
+
     visual_unassessable = any(
         reason in {
             "visual_or_sparse_text_requires_human_review",
@@ -1105,7 +1311,29 @@ def observe_e6(
         }
         for reason in review_reasons
     )
-    if visual_unassessable:
+
+    if claim_counts is not None:
+        # Phase 5.2 Section 4: never label an answer fully supported when any material claim is unassessable.
+        if claim_counts["unsupported"] > 0:
+            verdict = "unsupported"
+            assessable = claim_counts["unassessable"] == 0
+            assessability_reason = (
+                f"mixed_claims:{claim_counts['unassessable']}_unassessable"
+                if claim_counts["unassessable"] > 0
+                else None
+            )
+        elif claim_counts["unassessable"] > 0:
+            verdict = "unassessable"
+            assessable = False
+            assessability_reason = (
+                f"mixed_claims:{claim_counts['unassessable']}_unassessable"
+                + (f"; {'; '.join(review_reasons)}" if review_reasons else "")
+            )
+        else:
+            verdict = "supported"
+            assessable = True
+            assessability_reason = None
+    elif visual_unassessable:
         verdict = "unassessable"
         assessable = False
         assessability_reason = "; ".join(review_reasons)
@@ -1113,14 +1341,25 @@ def observe_e6(
         disposition = raw.get("disposition")
         if disposition == "supported":
             verdict = "supported"
-        elif disposition in {"rejected_unsupported_claim", "rejected_citation_protocol"}:
+        elif disposition == "rejected_unsupported_claim":
             verdict = "unsupported"
-        elif disposition == "exact_refusal":
-            verdict = "refusal_exact"
         else:
             verdict = "unassessable"
         assessable = verdict != "unassessable"
-        assessability_reason = None if assessable else "; ".join(review_reasons) or disposition
+        assessability_reason = (
+            None
+            if assessable
+            else ("; ".join(review_reasons) or f"insufficient_evidence:{disposition}")
+        )
+        # Synthesize per-claim counts from unsupported_claims when verifier reported them.
+        if isinstance(llm_assessment, dict) and isinstance(llm_assessment.get("unsupported_claims"), list):
+            unsup = [str(c) for c in llm_assessment["unsupported_claims"] if str(c).strip()]
+            if unsup:
+                claim_verdicts = [
+                    {"claim": c, "verdict": "unsupported", "reason": llm_assessment.get("reason")}
+                    for c in unsup
+                ]
+                claim_counts = {"supported": 0, "unsupported": len(unsup), "unassessable": 0}
 
     return Observation(
         subject_id=subject_id,
@@ -1130,7 +1369,7 @@ def observe_e6(
         verification_status="assessed",
         verdict=verdict,
         flags=[{"reason": r} for r in review_reasons],
-        claim_counts=None,
+        claim_counts=claim_counts,
         evidence_modality=modality,
         evidence_refs=refs_meta,
         assessable=assessable,
@@ -1139,4 +1378,6 @@ def observe_e6(
         raw_verifier_reply=raw,
         error=None,
         seconds=elapsed,
+        citation_protocol_status=stage1_status,
+        claim_verdicts=claim_verdicts,
     )

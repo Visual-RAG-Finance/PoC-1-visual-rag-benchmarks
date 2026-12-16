@@ -235,6 +235,8 @@ class Observation:
     raw_verifier_reply: Any
     error: str | None
     seconds: float
+    citation_protocol_status: str | None = None
+    claim_verdicts: list[dict[str, Any]] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

@@ -16,6 +16,7 @@ from src.core.config import OCR_SHA256
 from src.core.experiment_config import ExperimentConfig
 from src.evaluation.coordinator import (
     CoordinatorDependencies,
+    build_legacy_benchmark_command,
     run_experiment,
 )
 from src.evaluation.coordinator_adapters import (
@@ -992,6 +993,16 @@ def test_e1_marks_unusable_empty_evidence_as_unassessable():
 def test_e2_non_calculation_retains_reader_and_calc_rejection_abstains_without_fallback(tmp_path):
     input_dir, manifest_path, manifest_sha = _make_external_pack(
         tmp_path,
+        pages_by_doc={
+            "alpha_fy2024": [
+                "Alpha Corp Consolidated Income Statement (in USD millions)\n"
+                "Revenue 2024: 120\nOther Income 2024: 0",
+            ],
+            "beta_fy2024": [
+                "Beta Corp Annual Report (in USD millions)\n"
+                "Revenue 2024: 250\nBaseline Debt 2024: 0",
+            ],
+        },
         questions=[
             {"id": "Q01", "question": "What was Alpha Corp's revenue in 2024?"},
             {"id": "Q02", "question": "Calculate Beta revenue ratio."},
@@ -1010,7 +1021,7 @@ def test_e2_non_calculation_retains_reader_and_calc_rejection_abstains_without_f
                     )
                 }
             }
-        # Valid spans, but zero denominator -> calculator rejects -> e2_abstention (no reader fallback)
+        # Valid grounded spans (including actual "0" on page), but zero denominator -> calculator rejects -> e2_abstention
         return {
             "message": {
                 "content": json.dumps(
@@ -1030,13 +1041,13 @@ def test_e2_non_calculation_retains_reader_and_calc_rejection_abstains_without_f
                             },
                             {
                                 "role": "denominator",
-                                "name": "Zero Base",
+                                "name": "Baseline Debt 2024",
                                 "raw_value": "0",
                                 "currency": "USD",
                                 "scale": "millions",
                                 "period": "2024",
                                 "evidence_id": "E1",
-                                "quoted_span": "250",
+                                "quoted_span": "Baseline Debt 2024: 0",
                             },
                         ],
                     }
@@ -1156,6 +1167,318 @@ def test_diagnostic_e6_deterministic_only_passes_use_llm_false():
     assert seen_use_llm == [False]
     assert obs.checker_settings["e6_verifier"] == "deterministic_only"
     assert obs.checker_settings["use_llm"] is False
+
+
+def test_e2_abstains_when_real_quote_differs_from_raw_value_and_preserves_reader(tmp_path):
+    """Finding 1 regression: a real quote must not validate a different model-supplied raw_value."""
+    input_dir, manifest_path, manifest_sha = _make_external_pack(
+        tmp_path,
+        questions=[{"id": "Q01", "question": "Calculate Alpha Corp revenue difference 2023 to 2024."}],
+    )
+
+    def mismatched_value_proposal(_payload: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "message": {
+                "content": json.dumps(
+                    {
+                        "is_calculation": True,
+                        "operation": "difference",
+                        "operands": [
+                            {
+                                "role": "current",
+                                "name": "Revenue 2024",
+                                "raw_value": "999",  # differs from quoted_span "120"!
+                                "currency": "USD",
+                                "scale": "millions",
+                                "period": "2024",
+                                "evidence_id": "E1",
+                                "quoted_span": "Revenue 2024: 120",
+                            },
+                            {
+                                "role": "baseline",
+                                "name": "Revenue 2023",
+                                "raw_value": "100",
+                                "currency": "USD",
+                                "scale": "millions",
+                                "period": "2023",
+                                "evidence_id": "E1",
+                                "quoted_span": "Revenue 2023: 100",
+                            },
+                        ],
+                    }
+                )
+            }
+        }
+
+    config = ExperimentConfig(execution_path="coordinator", reader="text", e2="automatic")
+    res = run_experiment(
+        config=config,
+        suite="external",
+        input_dir=input_dir,
+        manifest_path=manifest_path,
+        manifest_sha256=manifest_sha,
+        output_root=tmp_path / "out",
+        deps=CoordinatorDependencies(
+            text_reader=_ok_text_reader,
+            e2_proposal_caller=mismatched_value_proposal,
+            expected_ocr_sha256=_mock_ocr_sha(input_dir),
+            require_clean_git=False,
+        ),
+    )
+    assert res["exit_code"] == 0
+    queries = [
+        json.loads(line)
+        for line in (Path(res["run_dir"]) / "responses.jsonl").read_text(encoding="utf-8").splitlines()
+        if json.loads(line)["type"] == "query"
+    ]
+    q = queries[0]
+    assert q["calculation_status"] == "abstention"
+    assert q["final_answer_source"] == "e2_abstention"
+    assert q["final_answer"] is None
+    assert q["reader_result"]["answer"] == "Revenue was $120 million in 2024."
+    assert q["calculation_result"]["proposal"]["operands"][0]["span_verified"] is True
+    assert q["calculation_result"]["proposal"]["operands"][0]["value_verified"] is False
+
+
+def test_e2_abstains_when_currency_scale_or_period_unverifiable_or_ambiguous():
+    """Finding 1 regression: currency, scale, and period must bind to verifiable source context."""
+    evidence_set = _sample_evidence_set()  # USD, millions, 2023 & 2024
+
+    def wrong_currency_proposal(_payload: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "message": {
+                "content": json.dumps(
+                    {
+                        "is_calculation": True,
+                        "operation": "difference",
+                        "operands": [
+                            {
+                                "role": "current",
+                                "name": "Revenue 2024",
+                                "raw_value": "120",
+                                "currency": "EUR",  # page only has USD
+                                "scale": "millions",
+                                "period": "2024",
+                                "evidence_id": "E1",
+                                "quoted_span": "Revenue 2024: 120",
+                            },
+                            {
+                                "role": "baseline",
+                                "name": "Revenue 2023",
+                                "raw_value": "100",
+                                "currency": "EUR",
+                                "scale": "millions",
+                                "period": "2023",
+                                "evidence_id": "E1",
+                                "quoted_span": "Revenue 2023: 100",
+                            },
+                        ],
+                    }
+                )
+            }
+        }
+
+    calc = run_e2_calculator("Difference?", evidence_set, proposal_caller=wrong_currency_proposal)
+    assert calc.calculation_status == "abstention"
+    assert calc.proposal is not None
+    assert calc.proposal.operands[0]["currency_verified"] is False
+
+    # Ambiguous multi-period page where quoted_span omits the period must abstain.
+    def ambiguous_period_proposal(_payload: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "message": {
+                "content": json.dumps(
+                    {
+                        "is_calculation": True,
+                        "operation": "difference",
+                        "operands": [
+                            {
+                                "role": "current",
+                                "name": "Revenue 2024",
+                                "raw_value": "120",
+                                "currency": "USD",
+                                "scale": "millions",
+                                "period": "2024",
+                                "evidence_id": "E1",
+                                "quoted_span": "120",  # no period in span, page has both 2023 & 2024
+                            },
+                            {
+                                "role": "baseline",
+                                "name": "Revenue 2023",
+                                "raw_value": "100",
+                                "currency": "USD",
+                                "scale": "millions",
+                                "period": "2023",
+                                "evidence_id": "E1",
+                                "quoted_span": "Revenue 2023: 100",
+                            },
+                        ],
+                    }
+                )
+            }
+        }
+
+    calc_ambig = run_e2_calculator("Difference?", evidence_set, proposal_caller=ambiguous_period_proposal)
+    assert calc_ambig.calculation_status == "abstention"
+    assert calc_ambig.proposal is not None
+    assert calc_ambig.proposal.operands[0]["period_verified"] is False
+
+
+def test_legacy_e0_bypass_command_forwarding_preserves_defaults_and_e0_modes(tmp_path):
+    """Finding 2 regression: verify exact legacy benchmark CLI arguments without launching a model."""
+    commit = "a" * 40
+    manifest_path = tmp_path / "manifest.json"
+    manifest_sha = "b" * 64
+    input_dir = tmp_path / "pack"
+
+    # 1. Default legacy replay (no mode/ctx overrides -> preserves benchmark.py defaults)
+    cmd_default = build_legacy_benchmark_command(
+        {
+            "commit": commit,
+            "suite": "external",
+            "input_dir": input_dir,
+            "manifest_path": manifest_path,
+            "manifest_sha256": manifest_sha,
+        }
+    )
+    assert "--answer-mode" not in cmd_default
+    assert "--image-num-ctx" not in cmd_default
+    assert "--retrieve-only" not in cmd_default
+    assert "--top-k" in cmd_default and cmd_default[cmd_default.index("--top-k") + 1] == "5"
+    assert "--multiple-pages" in cmd_default
+
+    # 2. E0 retrieval-only replay
+    cmd_ret = build_legacy_benchmark_command(
+        {
+            "commit": commit,
+            "suite": "external",
+            "input_dir": input_dir,
+            "manifest_path": manifest_path,
+            "manifest_sha256": manifest_sha,
+            "legacy_retrieve_only": True,
+        }
+    )
+    assert "--retrieve-only" in cmd_ret
+    assert "--top-k" in cmd_ret and cmd_ret[cmd_ret.index("--top-k") + 1] == "5"
+    assert "--multiple-pages" in cmd_ret
+
+    # 3. E0 explicit text replay
+    cmd_text = build_legacy_benchmark_command(
+        {
+            "commit": commit,
+            "suite": "external",
+            "input_dir": input_dir,
+            "manifest_path": manifest_path,
+            "manifest_sha256": manifest_sha,
+            "legacy_answer_mode": "text",
+        }
+    )
+    assert cmd_text[cmd_text.index("--answer-mode") + 1] == "text"
+    assert "--image-num-ctx" not in cmd_text
+
+    # 4. E0 explicit image replay with 16384 context
+    cmd_img = build_legacy_benchmark_command(
+        {
+            "commit": commit,
+            "suite": "external",
+            "input_dir": input_dir,
+            "manifest_path": manifest_path,
+            "manifest_sha256": manifest_sha,
+            "legacy_answer_mode": "image",
+            "legacy_image_num_ctx": 16384,
+        }
+    )
+    assert cmd_img[cmd_img.index("--answer-mode") + 1] == "image"
+    assert cmd_img[cmd_img.index("--image-num-ctx") + 1] == "16384"
+
+    # 5. Legacy-only forwarding options must be rejected when execution_path="coordinator"
+    input_dir_real, manifest_real, manifest_sha_real = _make_external_pack(tmp_path / "real")
+    with pytest.raises(ValueError, match="legacy"):
+        run_experiment(
+            config=ExperimentConfig(execution_path="coordinator", reader="text"),
+            suite="external",
+            input_dir=input_dir_real,
+            manifest_path=manifest_real,
+            manifest_sha256=manifest_sha_real,
+            legacy_answer_mode="text",
+            deps=CoordinatorDependencies(
+                text_reader=_ok_text_reader,
+                expected_ocr_sha256=_mock_ocr_sha(input_dir_real),
+                require_clean_git=False,
+            ),
+        )
+
+
+def test_e6_separates_citation_protocol_failure_from_semantic_support_and_preserves_mixed_claims():
+    """Finding 3 regression: invalid citation ID != unsupported claim; mixed claims keep counts."""
+    evidence_set = _sample_evidence_set()
+
+    # Case 1: Citation protocol failure (invalid citation ID E9)
+    def invalid_citation_verifier(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        return {
+            "disposition": "rejected_citation_protocol",
+            "citation_id_validity": {
+                "status": "invalid_citation",
+                "citations": [],
+                "reason": "Unknown evidence_id E9",
+            },
+            "claim_support": {
+                "status": "not_applicable",
+                "needs_human_review": False,
+                "review_reasons": [],
+                "signals": {},
+                "llm_assessment": None,
+            },
+            "needs_human_review": False,
+        }
+
+    obs_proto = observe_e6(
+        "reader",
+        "What was revenue?",
+        {"answer": "Revenue was $120 million.", "evidence_ids": ["E9"]},
+        evidence_set,
+        verifier_fn=invalid_citation_verifier,
+    )
+    assert obs_proto.verification_status == "assessed"
+    assert obs_proto.citation_protocol_status == "invalid_citation"
+    assert obs_proto.verdict == "not_applicable"
+    assert obs_proto.verdict != "unsupported"
+    assert obs_proto.assessable is False
+    assert "citation_protocol" in (obs_proto.assessability_reason or "")
+
+    # Case 2: Mixed-claim response (1 supported + 1 unassessable -> cannot be labelled supported)
+    def mixed_claim_verifier(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        return {
+            "disposition": "needs_human_review",
+            "citation_id_validity": {"status": "valid", "citations": [{"source": "alpha", "page": 1}]},
+            "claim_support": {
+                "status": "uncertain_needs_review",
+                "needs_human_review": True,
+                "review_reasons": ["insufficient_text_for_chart_claim"],
+                "signals": {"visual_evidence_present": True, "has_empty_or_sparse_text": False},
+                "claim_verdicts": [
+                    {"claim": "Revenue was $120 million in 2024.", "verdict": "supported", "reason": "text matches"},
+                    {"claim": "The donut chart slice is 40%.", "verdict": "unassessable", "reason": "chart pixels not supplied to text verifier"},
+                ],
+                "llm_assessment": {"status": "ok", "verdict": "uncertain", "unsupported_claims": []},
+            },
+            "needs_human_review": True,
+        }
+
+    obs_mixed = observe_e6(
+        "reader",
+        "What was revenue and the chart slice?",
+        {"answer": "Revenue was $120 million in 2024. The donut chart slice is 40%.", "evidence_ids": ["E1"]},
+        evidence_set,
+        verifier_fn=mixed_claim_verifier,
+    )
+    assert obs_mixed.verification_status == "assessed"
+    assert obs_mixed.citation_protocol_status == "valid"
+    assert obs_mixed.verdict == "unassessable"
+    assert obs_mixed.assessable is False
+    assert obs_mixed.claim_counts == {"supported": 1, "unsupported": 0, "unassessable": 1}
+    assert len(obs_mixed.claim_verdicts or []) == 2
+    assert "unassessable" in (obs_mixed.assessability_reason or "").lower()
 
 
 def test_coordinator_cli_help_and_invalid_config_rejection():

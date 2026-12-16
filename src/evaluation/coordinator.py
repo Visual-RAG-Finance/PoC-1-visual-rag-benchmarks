@@ -58,8 +58,29 @@ from src.vision.cropper import ask_cropped_image_pages
 from src.vision.router import route_and_answer
 
 
-def _default_legacy_dispatcher(request: dict[str, Any]) -> dict[str, Any]:
-    """Forward legacy all-off requests directly to the unchanged benchmark runner."""
+def build_legacy_benchmark_command(request: dict[str, Any]) -> list[str]:
+    """Build the exact CLI invocation for the unchanged legacy benchmark runner.
+
+    Preserves legacy ``benchmark.py`` defaults unless an explicit E0 replay
+    option (``legacy_retrieve_only``, ``legacy_answer_mode``,
+    ``legacy_image_num_ctx``, ``legacy_top_k``, ``legacy_multiple_pages``)
+    is supplied.
+    """
+    suite = str(request["suite"])
+    retrieve_only = bool(request.get("legacy_retrieve_only", False))
+    answer_mode = request.get("legacy_answer_mode")
+    image_num_ctx = request.get("legacy_image_num_ctx")
+    top_k = request.get("legacy_top_k")
+    multiple_pages = request.get("legacy_multiple_pages")
+
+    if image_num_ctx is not None:
+        if int(image_num_ctx) < 1:
+            raise ValueError("legacy_image_num_ctx must be a positive integer.")
+        if int(image_num_ctx) != 8192 and (answer_mode != "image" or retrieve_only):
+            raise ValueError(
+                "Custom legacy_image_num_ctx requires legacy_answer_mode='image' without retrieve_only."
+            )
+
     command = [
         sys.executable,
         "-m",
@@ -67,7 +88,7 @@ def _default_legacy_dispatcher(request: dict[str, Any]) -> dict[str, Any]:
         "--commit",
         str(request["commit"]),
         "--suite",
-        str(request["suite"]),
+        suite,
         "--input-dir",
         str(request["input_dir"]),
     ]
@@ -77,8 +98,28 @@ def _default_legacy_dispatcher(request: dict[str, Any]) -> dict[str, Any]:
         command.extend(("--manifest-sha256", str(request["manifest_sha256"])))
     if request.get("case") is not None:
         command.extend(("--case", str(request["case"])))
-    if request.get("suite") in ("capstone", "external"):
-        command.extend(("--top-k", "5", "--multiple-pages"))
+
+    if top_k is not None:
+        command.extend(("--top-k", str(int(top_k))))
+    elif suite in ("capstone", "external"):
+        command.extend(("--top-k", "5"))
+
+    if multiple_pages is True or (multiple_pages is None and suite in ("capstone", "external")):
+        command.append("--multiple-pages")
+
+    if retrieve_only:
+        command.append("--retrieve-only")
+    if answer_mode is not None:
+        command.extend(("--answer-mode", str(answer_mode)))
+    if image_num_ctx is not None:
+        command.extend(("--image-num-ctx", str(int(image_num_ctx))))
+
+    return command
+
+
+def _default_legacy_dispatcher(request: dict[str, Any]) -> dict[str, Any]:
+    """Forward legacy all-off requests directly to the unchanged benchmark runner."""
+    command = build_legacy_benchmark_command(request)
     completed = subprocess.run(command, cwd=ROOT, check=False)
     return {"exit_code": completed.returncode, "command": command}
 
@@ -184,10 +225,25 @@ def run_experiment(
     artifacts_path: Path | None = None,
     output_root: Path | None = None,
     cache_dir: Path | None = None,
+    legacy_answer_mode: str | None = None,
+    legacy_retrieve_only: bool = False,
+    legacy_image_num_ctx: int | None = None,
+    legacy_top_k: int | None = None,
+    legacy_multiple_pages: bool | None = None,
     deps: CoordinatorDependencies | None = None,
 ) -> dict[str, Any]:
     """Execute either the legacy E0 bypass or the Phase 5.4 coordinator Stages 0-7."""
     active_deps = deps or CoordinatorDependencies()
+
+    has_legacy_overrides = any(
+        (
+            legacy_answer_mode is not None,
+            legacy_retrieve_only,
+            legacy_image_num_ctx is not None,
+            legacy_top_k is not None,
+            legacy_multiple_pages is not None,
+        )
+    )
 
     # Dispatch Gate: unchanged legacy bypass runs before any coordinator stages.
     if config.execution_path == "legacy":
@@ -198,6 +254,11 @@ def run_experiment(
             "manifest_path": manifest_path.resolve() if manifest_path is not None else None,
             "manifest_sha256": manifest_sha256,
             "case": cases[0] if cases and len(cases) == 1 else None,
+            "legacy_answer_mode": legacy_answer_mode,
+            "legacy_retrieve_only": legacy_retrieve_only,
+            "legacy_image_num_ctx": legacy_image_num_ctx,
+            "legacy_top_k": legacy_top_k,
+            "legacy_multiple_pages": legacy_multiple_pages,
         }
         legacy_result = active_deps.legacy_dispatcher(legacy_request)
         return {
@@ -206,6 +267,13 @@ def run_experiment(
             "configuration_sha256": config.record()["configuration_sha256"],
             **legacy_result,
         }
+
+    if has_legacy_overrides:
+        raise ValueError(
+            "Legacy E0 forwarding flags (legacy_answer_mode, legacy_retrieve_only, "
+            "legacy_image_num_ctx, legacy_top_k, legacy_multiple_pages) are only allowed "
+            "when execution_path='legacy'."
+        )
 
     # --- Stage 0: Validate Run (Preflight before any model calls) ---
     git_prov = collect_git_provenance(ROOT)
@@ -596,6 +664,26 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--artifacts-path", type=Path, help="Local Docling artifacts directory.")
     parser.add_argument("--output-root", type=Path, help="Override results root directory.")
     parser.add_argument(
+        "--legacy-answer-mode", choices=("auto", "text", "image"),
+        help="Legacy E0 bypass only: forward --answer-mode to benchmark.py.",
+    )
+    parser.add_argument(
+        "--legacy-retrieve-only", action="store_true",
+        help="Legacy E0 bypass only: forward --retrieve-only to benchmark.py.",
+    )
+    parser.add_argument(
+        "--legacy-image-num-ctx", type=int,
+        help="Legacy E0 bypass only: forward --image-num-ctx (e.g. 16384) to benchmark.py.",
+    )
+    parser.add_argument(
+        "--legacy-top-k", type=int, choices=range(1, 21),
+        help="Legacy E0 bypass only: forward --top-k to benchmark.py.",
+    )
+    parser.add_argument(
+        "--legacy-multiple-pages", action="store_true",
+        help="Legacy E0 bypass only: forward --multiple-pages to benchmark.py.",
+    )
+    parser.add_argument(
         "--config", type=Path, action=_StoreOnce,
         help="Phase 5.3 JSON controls file; cannot be combined with control flags.",
     )
@@ -628,6 +716,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             cases=raw_args.get("case"),
             artifacts_path=raw_args.get("artifacts_path"),
             output_root=raw_args.get("output_root"),
+            legacy_answer_mode=raw_args.get("legacy_answer_mode"),
+            legacy_retrieve_only=bool(raw_args.get("legacy_retrieve_only", False)),
+            legacy_image_num_ctx=raw_args.get("legacy_image_num_ctx"),
+            legacy_top_k=raw_args.get("legacy_top_k"),
+            legacy_multiple_pages=(
+                True if raw_args.get("legacy_multiple_pages") else None
+            ),
         )
     except (ValueError, OSError, RuntimeError) as error:
         parser.exit(2, f"Coordinator preflight/execution error: {error}\n")
