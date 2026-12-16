@@ -1,13 +1,14 @@
 # Story 1 — Phase 5.7: Phase 6 Readiness & Experiment Handoff
 
-**Status:** Readiness handoff prepared (Phase 5.7) — **STOPPED before Phase 6 formal experiments**  
+**Status:** Readiness handoff updated with Tin's confirmed decisions (Phase 5.7) — **STOPPED before Phase 6 execution**  
 **Roadmap, Experiment Design, Scope Decisions & Independent Review:** Tin (`sothyvan`)  
 **Execution Lead & Dataset Custodian:** Saoly (`thangsaoly`)  
 **Date:** 2026-12-16  
 **Code-Complete `main` SHA:** `941191b2bb4aae410718aa932b8e0bf1ddef51f4` (PR #38 merge; reviewed head `87b666c0`)  
+**Pinned Phase 6 Run SHA:** Full 40-char post-5.7 merge commit on `main`, **subject to merge-time diff verification** against `941191b2bb4aae410718aa932b8e0bf1ddef51f4` confirming zero changes to code, dependencies, prompts, configuration, or other run inputs (fallback: `941191b2bb4aae410718aa932b8e0bf1ddef51f4` if any non-doc diff appears).  
 **Frozen Historical E0 SHA:** `6f9836108c5da5d0377d557ae691f83956d62b50`
 
-> **Hard Stop & Sealing Notice:** This document completes Phase 5.7 only. **No Phase 6 formal experiments have been executed.** `unseen-v1` remains strictly sealed (owner-only) until after Phase 6 completion, configuration freeze, and authorized Phase 7 evaluation. Private PDFs, question text, scoring keys, and raw private evidence must never be committed to GitHub.
+> **Hard Stop & Sealing Notice:** This document is for Phase 5.7 planning and readiness handoff only. **No Phase 6 diagnostic or formal experiments have been executed.** `unseen-v1` remains strictly sealed (owner-only) until after Phase 6 completion, configuration freeze, and authorized Phase 7 evaluation. Private PDFs, question text, scoring keys, and raw private evidence must never be committed to GitHub.
 
 ---
 
@@ -24,18 +25,33 @@ All Phase 5 implementation and verification milestones are merged on `main`:
 
 **Three-Record Separation Rule:** Every Phase 6 comparison keeps three records strictly distinct:
 1. **Historical E0** (`6f983610`, Issue #26 — frozen baseline reference; never replaced or inherited).
-2. **Legacy-path replay** (`--execution-path legacy` on the Phase 6 run commit).
+2. **Legacy-path replay** (`--execution-path legacy` on the pinned Phase 6 run commit).
 3. **Coordinator control** (`--execution-path coordinator` with E1–E7 disabled).
 
 Phase 5.6 established deterministic pipeline equivalence using canned replies on `development-v1`; it does **not** claim live stochastic model output equality or replace historical E0 scores.
 
 ---
 
-## 2. Proposed Phase 6 Run Commit & Input Pack
+## 2. Confirmed Decisions (Tin — 2026-12-16) & Pinned Run Commit
 
-| Item | Value |
+1. **Pinned Phase 6 Run Commit:** Pin the full 40-character post-5.7 merge SHA on `main` **after** running:
+   ```sh
+   git diff --name-status 941191b2bb4aae410718aa932b8e0bf1ddef51f4..<POST_5_7_MERGE_SHA>
+   ```
+   and verifying that **no code, dependencies, prompts, configuration, or other run inputs changed** (docs-only diff: `docs/PHASE6_READINESS_HANDOFF.md` and `AGENTS.md`). If any non-doc file changed, fall back to `941191b2bb4aae410718aa932b8e0bf1ddef51f4` and report the diff to Tin.
+2. **Measured Run Host (Single-Host Execution):** Use **Hem's RTX 4060 8 GB host with Ollama `0.40.22`** for all measured Phase 6 formal runs (ensures clean latency and VRAM comparability across all arms). Hosts running other Ollama versions (e.g., `0.20.2`) must not produce formal Phase 6 runs.
+3. **E6 Verifier Contract:** Keep the current `src/retrieval/claim_verifier.py` contract unchanged and record missing per-claim coverage explicitly (`claim_level_coverage="unavailable"` / `"unavailable_partial_unsupported_only"`, `claim_counts=None`).
+4. **E3 / D4 Two-Step Plan:**
+   - Run **D4** on **one digital PDF** as a diagnostic smoke test (`--run-kind diagnostic`, stored under `results/diagnostic/`). Keep smoke-test results strictly out of formal comparisons.
+   - Once D4 passes, build and verify the **full native Docling cache** against the `development-v1` manifest before running the formal `e3-docling-text` arm.
+   - Log **cache build time**, **indexed pages**, and **unusable scanned pages** separately.
+
+---
+
+## 3. Input Pack, Sealing & Fixed Settings
+
+| Item | Locked Value |
 | --- | --- |
-| **Proposed Run Commit** | `941191b2bb4aae410718aa932b8e0bf1ddef51f4` (code-complete `main`), **or** the Phase 5.7 docs-only merge commit if Tin prefers pinning after this handoff PR merges (zero code changes in Phase 5.7). |
 | **Clean Checkout Rule** | Operators must pass `--commit <40-char SHA>` matching `git rev-parse HEAD` on a clean working tree (`git status --porcelain` empty). |
 | **Runtime Dataset** | `development-v1` v1.0.0 (6 PDFs, 274 total pages / 272 non-blank indexed, 24 questions `Q01`–`Q24`: 20 answerable + 4 out-of-scope, kept separate in offline scoring). |
 | **Reviewed Manifest Digest** | `651704416f5b2d07948d1f523c8ed774e00285fbc8ea8767ab0009de1f2a38dd` (`--manifest-sha256`). |
@@ -43,110 +59,82 @@ Phase 5.6 established deterministic pipeline equivalence using canned replies on
 | **Scoring Keys** | Offline only (held by Tin / private evaluation folder); never passed to runtime or committed to Git. |
 | **`unseen-v1` Status** | **SEALED (owner-only).** Zero access or runs permitted in Phase 6. |
 
----
-
-## 3. Fixed Experimental Settings (Locked Across All Phase 6 Arms)
-
-All Phase 6 formal runs must preserve these fixed settings unless explicitly varied by a single ablation switch:
-
-- **Execution Environment:** 100% local execution; no cloud APIs; no LangChain/LlamaIndex.
-- **Ollama Version:** `0.40.22` (matches E0 baseline; hosts running other versions such as `0.20.2` must not produce formal Phase 6 runs).
+### Locked Model & Pipeline Settings
+- **Execution Environment:** 100% local execution on Hem's RTX 4060 8 GB host; Ollama `0.40.22`; no cloud APIs; no LangChain/LlamaIndex.
 - **Retrieval & Selection:** `top-k = 5` ordered page ranks saved per query (`<source>::p<page>`); first **3** ranked pages selected with request-local citation IDs `E1..E3` (preserved immutably across all stages).
 - **Text Reader / E2 Proposal / E6 Verifier Model:** `qwen3:4b` (digest prefix `359d7dd4bcda`), `num_ctx = 8192`, `temperature = 0`, `keep_alive = 0`.
 - **Vision Reader Model:** `qwen2.5vl:3b` (digest prefix `fb90415cde1e`), `num_ctx = 16384`, full-page/crop render `160 DPI`, `temperature = 0`, `keep_alive = 0`.
 - **E7 Embedding Model:** `bge-m3:latest` (digest prefix `790764642607`), 1024-d normalized vectors, unloaded (`keep_alive = 0`) before any Qwen reader/verifier call; hybrid fusion via RRF (`k = 60`, no reranker).
 - **E3 Extraction (Option A — Tin Confirmed):** Native `docling 2.156.0`, CPU `TableFormerMode.ACCURATE`, `do_ocr = False`, cached once per configuration (`results/_cache/e3_docling`). Scanned pages producing no usable text (`<!-- image -->` / empty) are recorded as `usable_text=False` / `docling_no_ocr_unusable_scanned_page` (no silent fallback to PyMuPDF; no Docling+OCR hybrid arm in Phase 6).
 - **E2 Arithmetic Policy:** Fixed 5-operation allowlist, exact quoted-span/offset grounding in hashed page text (abstaining on image-only/ungrounded operands), `Decimal` arithmetic (`ROUND_HALF_UP`, 2 decimal places), preserving the original reader answer separately.
-- **E1/E6 Observation Policy:** Answer-preserving only (never rewrite, suppress, or replace reader or E2 answers). Default E6 verifier (`src/retrieval/claim_verifier.py`) records `claim_level_coverage="unavailable"` / `"unavailable_partial_unsupported_only"` with `claim_counts=None` unless Tin approves a verifier schema change.
+- **E1/E6 Observation Policy:** Answer-preserving only (never rewrite, suppress, or replace reader or E2 answers). Keep existing `src/retrieval/claim_verifier.py` contract and explicitly record missing per-claim coverage (`claim_level_coverage="unavailable"` / `"unavailable_partial_unsupported_only"`, `claim_counts=None`).
 
 ---
 
-## 4. Phase 6 Configurations & Approved Coordinator Commands
+## 4. Planned Execution Order (Diagnostic Gate -> Formal Arms)
 
-Replace `<SHA>`, `<DEV_DIR>`, and `<DOCLING_ARTIFACTS>` with the pinned 40-char commit SHA, local private `development-v1` path, and local Docling artifacts path. All formal runs default to `--run-kind formal --observer-failure-policy stop`.
+No formal arm runs until its prerequisite diagnostic check passes and is reviewed. Diagnostic outputs (`results/diagnostic/`) are **never** pooled into formal totals or promoted to formal evidence.
 
-### Group A — Coordinator Controls (All Improvements Off)
+### Step 0 — Host Preparation & Merge-Diff Pinning (Pre-Execution)
+1. Merge Phase 5.7 PR to `main`; verify `git diff --name-status 941191b2bb4aae410718aa932b8e0bf1ddef51f4..<POST_5_7_MERGE_SHA>` is docs-only and lock the pinned 40-char SHA.
+2. On Hem's RTX 4060 8 GB / Ollama `0.40.22` host: verify `qwen3:4b` (`359d7dd4bcda`), `qwen2.5vl:3b` (`fb90415cde1e`), pull/verify `bge-m3:latest` (`790764642607`), and install/verify `docling 2.156.0` + local `--artifacts-path`.
 
-| Run ID Label | Purpose | Command |
-| --- | --- | --- |
-| `ctrl-text` | Coordinator all-off text control | `python -m src.evaluation.coordinator --commit <SHA> --suite external --manifest <DEV_DIR>/manifest.json --manifest-sha256 651704416f5b2d07948d1f523c8ed774e00285fbc8ea8767ab0009de1f2a38dd --input-dir <DEV_DIR> --execution-path coordinator --reader text` |
-| `ctrl-image` | Coordinator all-off full-page image control (`16384` ctx, `160 DPI`) | `... --execution-path coordinator --reader image` |
+### Step 1 — Remaining Readiness Checks (Diagnostic Only, `--run-kind diagnostic`)
 
-### Group B — Reading & Routing Ablations (E4 / E5)
+| Order | Check | Owner | Target / Scope | Gate Requirement |
+| --- | --- | --- | --- | --- |
+| **1a** | **D1 — Live E6 Inference** | Hem (support: Pissoth) | `qwen3:4b` E6 verifier on `--case Q01` (`development-v1`) | Live structured JSON parses cleanly; `claim_level_coverage` recorded explicitly; no transport/schema errors; latency logged. |
+| **1b** | **D2 — Live Combined E6+E7** | Hem (support: Pissoth) | `bge-m3` -> `keep_alive=0` unload -> `qwen3:4b` reader + E6 verifier on merged coordinator (`--case Q01`) | Ordered RRF (`k=60`) ranks + clean unload + live E6 observation succeed end-to-end. |
+| **1c** | **D3 — Peak VRAM / RAM Telemetry** | Hem (support: Pissoth) | Captured during D2 (`bge-m3` -> unload -> `qwen3:4b`) | Peak GPU VRAM (<= 8 GB RTX 4060) and host RAM recorded; confirm no OOM or silent CPU spill. |
+| **1d** | **D4 — E3 One-PDF Digital Smoke Test** | Hem (support: Chhunhour) | **One digital PDF** only (`--run-kind diagnostic`, `results/diagnostic/`) | Stage 0 preflight passes with `docling 2.156.0` + `--artifacts-path`; cache write/read verified; **smoke-test results excluded from formal comparison**. |
+| **1e** | **E3 Full Cache Build & Verification** | Hem (support: Chhunhour) | Full `development-v1` manifest (`65170441...`, 6 PDFs / 274 pages) after D4 passes | Build and verify full native Docling cache (`results/_cache/e3_docling`); **log cache build time, indexed pages, and unusable scanned pages separately**. |
 
-*Hold extraction (`baseline`) and retrieval (`bm25`) fixed.*
+### Step 2 — Formal Phase 6 Runs (`--run-kind formal --observer-failure-policy stop`, Hem's RTX 4060 8 GB)
 
-| Run ID Label | Controls | Command Flags (appended to base external args) |
-| --- | --- | --- |
-| `e5-fullpage` | Selective text-first routing, full-page vision | `--execution-path coordinator --reader auto --e5 selective_text_first --e4 full_page` |
-| `e5-crop` | Selective text-first routing + E4 crop replacement | `--execution-path coordinator --reader auto --e5 selective_text_first --e4 crop_replacement` |
-| `e4-forced-image` | Forced image reader + E4 crop replacement (independent of E5) | `--execution-path coordinator --reader image --e4 crop_replacement` |
-| `capstone-q09-reg` | **Separate regression check only** (original 7-PDF `capstone` suite, Q09; **never pooled** into `development-v1` scores) | `--suite capstone --input-dir <CAPSTONE_DIR> --case Q09 --execution-path coordinator --reader image --e4 crop_replacement` |
+Replace `<SHA>`, `<DEV_DIR>`, and `<DOCLING_ARTIFACTS>` with the pinned 40-char commit SHA, local private `development-v1` path, and local Docling artifacts path.
 
-### Group C — Finance Grounding & Verification Ablations (E1 / E2)
+Base external arguments for all `development-v1` runs:
+`python -m src.evaluation.coordinator --commit <SHA> --suite external --manifest <DEV_DIR>/manifest.json --manifest-sha256 651704416f5b2d07948d1f523c8ed774e00285fbc8ea8767ab0009de1f2a38dd --input-dir <DEV_DIR>`
 
-*Hold extraction (`baseline`) and retrieval (`bm25`) fixed.*
-
-| Run ID Label | Controls | Command Flags (appended to base external args) |
-| --- | --- | --- |
-| `e1-text` | E1 finance observer on text control | `--execution-path coordinator --reader text --e1 observe` |
-| `e2-text` | E2 automatic calculator on text control | `--execution-path coordinator --reader text --e2 automatic` |
-| `e1-e2-text` | Combined E1 + E2 on text control | `--execution-path coordinator --reader text --e1 observe --e2 automatic` |
-
-### Group D — Retrieval & Claim-Support Ablations (E6 / E7)
-
-*Hold extraction (`baseline`) fixed. Requires Diagnostic Pre-Checks D1–D3 below to pass first.*
-
-| Run ID Label | Controls | Command Flags (appended to base external args) |
-| --- | --- | --- |
-| `e6-text` | E6 local LLM claim-support observer on text control | `--execution-path coordinator --reader text --e6 observe` |
-| `e7-dense-text` | E7 dense `bge-m3` retrieval on text reader | `--execution-path coordinator --reader text --e7 dense_bge_m3` |
-| `e7-hybrid-text` | E7 hybrid RRF (`k=60`, no reranker) on text reader | `--execution-path coordinator --reader text --e7 hybrid_rrf` |
-| `e6-e7-hybrid-text` | Combined E6 + E7 hybrid on text reader | `--execution-path coordinator --reader text --e6 observe --e7 hybrid_rrf` |
-
-### Group E — Extraction Ablation (E3 Option A)
-
-*Reruns unchanged BM25 retriever over cached native Docling extraction (`do_ocr=False`). Labelled as an extraction-plus-downstream arm, never reading-only.*
-
-| Run ID Label | Controls | Command Flags (appended to base external args) |
-| --- | --- | --- |
-| `e3-docling-text` | E3 native Docling (`do_ocr=False`, cached once) + BM25 + text reader | `--execution-path coordinator --reader text --e3 native_docling --artifacts-path <DOCLING_ARTIFACTS>` |
+| Order | Group | Run ID Label | Command Flags (appended to base external args) | Notes |
+| --- | --- | --- | --- | --- |
+| **2.1** | **A — Controls** | `ctrl-text` | `--execution-path coordinator --reader text` | Coordinator all-off text control (`8192`). |
+| **2.2** | **A — Controls** | `ctrl-image` | `--execution-path coordinator --reader image` | Coordinator all-off full-page image control (`16384`, `160 DPI`). |
+| **2.3** | **B — Reading / Routing** | `e5-fullpage` | `--execution-path coordinator --reader auto --e5 selective_text_first --e4 full_page` | Extraction (`baseline`) & retrieval (`bm25`) fixed. |
+| **2.4** | **B — Reading / Routing** | `e5-crop` | `--execution-path coordinator --reader auto --e5 selective_text_first --e4 crop_replacement` | Extraction & retrieval fixed. |
+| **2.5** | **B — Reading / Routing** | `e4-forced-image` | `--execution-path coordinator --reader image --e4 crop_replacement` | E4 independent of E5. |
+| **2.6** | **B — Separate Regression** | `capstone-q09-reg` | `--suite capstone --input-dir <CAPSTONE_DIR> --case Q09 --execution-path coordinator --reader image --e4 crop_replacement` | **Separate regression check only; never pooled into `development-v1`.** |
+| **2.7** | **C — Finance (E1/E2)** | `e1-text` | `--execution-path coordinator --reader text --e1 observe` | Extraction & retrieval fixed. |
+| **2.8** | **C — Finance (E1/E2)** | `e2-text` | `--execution-path coordinator --reader text --e2 automatic` | Extraction & retrieval fixed. |
+| **2.9** | **C — Finance (E1/E2)** | `e1-e2-text` | `--execution-path coordinator --reader text --e1 observe --e2 automatic` | Combined E1 + E2 on text control. |
+| **2.10** | **D — Retrieval / Verify (E6/E7)** | `e6-text` | `--execution-path coordinator --reader text --e6 observe` | Gated on D1. Missing per-claim coverage recorded explicitly. |
+| **2.11** | **D — Retrieval / Verify (E6/E7)** | `e7-dense-text` | `--execution-path coordinator --reader text --e7 dense_bge_m3` | Gated on D2–D3. Extraction fixed. |
+| **2.12** | **D — Retrieval / Verify (E6/E7)** | `e7-hybrid-text` | `--execution-path coordinator --reader text --e7 hybrid_rrf` | Gated on D2–D3. RRF `k=60`, no reranker. |
+| **2.13** | **D — Retrieval / Verify (E6/E7)** | `e6-e7-hybrid-text` | `--execution-path coordinator --reader text --e6 observe --e7 hybrid_rrf` | Gated on D1–D3. |
+| **2.14** | **E — Extraction (E3)** | `e3-docling-text` | `--execution-path coordinator --reader text --e3 native_docling --artifacts-path <DOCLING_ARTIFACTS>` | Gated on D4 + verified full cache (Step 1e). Extraction-plus-downstream arm; never labelled reading-only. |
 
 ---
 
-## 5. Carried-Forward Pending Pre-Checks (Diagnostic Only — Before Affected Formal Runs)
-
-Per Issue #32 (`READY WITH LIMITATIONS`), Issue #31 (`READY WITH LIMITATIONS`), and Phase 5.6, the following **diagnostic** checks (`--run-kind diagnostic`, stored under `results/diagnostic/`) must complete and be reviewed before launching the affected formal Phase 6 arms. Diagnostic outputs are **never** pooled into formal totals or promoted to formal evidence.
-
-| Pre-Check | Required Before | What Must Be Verified |
-| --- | --- | --- |
-| **D1 — Live E6 Inference** | `e6-text`, `e6-e7-hybrid-text` | Live `qwen3:4b` E6 claim-verifier call succeeds on the pinned Ollama `0.40.22` host; structured JSON response parses cleanly without transport/schema errors; wall-time recorded. |
-| **D2 — Live Combined E6+E7 on Merged Coordinator** | `e7-dense-text`, `e7-hybrid-text`, `e6-e7-hybrid-text` | Live `bge-m3:latest` (`790764642607`) indexing + `keep_alive=0` unload followed by live `qwen3:4b` reader + E6 verifier on the merged coordinator (`941191b2` or post-5.7 SHA) on a small diagnostic subset (`--case Q01`). |
-| **D3 — Peak Memory / VRAM Telemetry** | Group D formal runs | Record peak GPU VRAM and host RAM during `bge-m3` -> unload -> `qwen3:4b` transition (currently unmeasured; confirm no OOM or silent CPU spill). |
-| **D4 — E3 Docling Artifacts & Latency Check** | `e3-docling-text` | Confirm `docling 2.156.0` + local `--artifacts-path` passes Stage 0 preflight on the E3 operator host and cache writes cleanly to `results/_cache/e3_docling` (expected ~46.23s/page CPU mean; ~3.5 hours for 274 pages). |
-
----
-
-## 6. Roles, Operators, Reviewer & Evidence Locations
+## 5. Roles, Owners & Evidence Locations
 
 | Role | Owner | Responsibilities |
 | --- | --- | --- |
-| **Independent Reviewer & Scorer** | Tin (`sothyvan`) | Approves Phase 6 run commit, decisions, and pre-check results; performs offline human QA/citation/E1/E2/E6 scoring against private scoring keys. |
-| **Execution Lead & Dataset Custodian** | Saoly (`thangsaoly`) | Coordinates run order, tracks run IDs and provenance metadata, verifies private pack integrity (`development-v1`), maintains `unseen-v1` owner-only seal. |
-| **Primary Vision / Text Operator** | Hem (`Zhenxi33`) | RTX 4060 8 GB, Ollama `0.40.22`. Runs Group A (Controls), Group B (E4/E5 + Q09 regression), Group C (E1/E2); optionally Group D/E if single-host execution is chosen by Tin. |
-| **E6 / E7 Operator (Candidate)** | Pissoth (`PSoth911`) | RTX 4050 6 GB, Ollama `0.40.22`, verified local `bge-m3:latest` (`790764642607`). Runs Diagnostic Pre-Checks D1–D3 and Group D if multi-operator split is chosen. |
-| **E3 Operator (Candidate)** | Chhunhour (`Ryuo-chhi`) | Verified `docling 2.156.0` CPU (`TableFormerMode.ACCURATE`). Runs Diagnostic Pre-Check D4 and Group E (`e3-docling-text`) if multi-operator split is chosen. |
+| **Independent Reviewer & Scorer** | Tin (`sothyvan`) | Verifies post-5.7 pinned SHA, reviews D1–D4 & full E3 cache build logs, performs offline human QA/citation/E1/E2/E6 scoring against private scoring keys. |
+| **Execution Lead & Dataset Custodian** | Saoly (`thangsaoly`) | Coordinates execution order, tracks run IDs and provenance metadata, verifies `development-v1` integrity, maintains `unseen-v1` owner-only seal. |
+| **Measured-Run Operator (Single Host)** | Hem (`Zhenxi33`) | Operates RTX 4060 8 GB / Ollama `0.40.22` host for Diagnostic Pre-Checks D1–D4, full E3 cache build, and all measured Formal Groups A–E + `capstone` Q09 regression. |
+| **E6 / E7 Technical Support** | Pissoth (`PSoth911`) | Supports Hem on `bge-m3:latest` setup, D1–D3 verification, and VRAM/unload diagnostics. |
+| **E3 Technical Support** | Chhunhour (`Ryuo-chhi`) | Supports Hem on `docling 2.156.0` artifacts setup, D4 one-PDF smoke test, and full E3 cache verification. |
 
 ### Evidence Storage & Delivery Rules
-
 - **Formal outputs:** Local gitignored `results/formal/<run-id>/` (`run.json`, `responses.jsonl`, `runner.log`).
-- **Diagnostic outputs:** Local gitignored `results/diagnostic/<run-id>/` (strictly separated; rejected by formal aggregation).
+- **Diagnostic outputs (D1–D4):** Local gitignored `results/diagnostic/<run-id>/` (strictly separated; rejected by formal aggregation).
+- **E3 Cache:** Local gitignored `results/_cache/e3_docling` (verified against `development-v1` manifest; build time, indexed pages, and unusable scanned pages logged separately).
 - **Private delivery:** Transfer private `development-v1` run folders directly to Tin via the private team evaluation channel (named recipients only). **Never commit raw `development-v1` responses, prompts, PDF text, or scoring files to GitHub.**
-- **Public GitHub updates:** Post sanitized aggregate provenance metadata only (commit SHA, `configuration_sha256`, model digests, Ollama version, completion counts, timings, and non-identifying status summaries).
+- **Public GitHub updates:** Post sanitized aggregate provenance metadata only (pinned SHA, `configuration_sha256`, model digests, Ollama version, completion counts, timings, and non-identifying status summaries).
 
 ---
 
-## 7. Strict Stop Conditions
+## 6. Strict Stop Conditions
 
 An operator must **immediately stop** and report to Saoly and Tin (preserving all partial evidence untouched) if any of the following occurs:
 
@@ -155,20 +143,3 @@ An operator must **immediately stop** and report to Saoly and Tin (preserving al
 3. **Formal Observer Execution Failure:** Any E1 or E6 run in `--run-kind formal` produces `verification_status == "blocked"`. (Do not retroactively relabel a partial formal run as `diagnostic`.)
 4. **Silent Fallback / Scope Drift:** Any sign of E3 falling back to PyMuPDF, E4 running on forced text, or `unseen-v1` being referenced.
 5. **Retry Protocol:** Any rerun after resolving a blocker must use a **new run ID**, record the reason, and retain the original failed/partial attempt separately.
-
----
-
-## 8. Decisions Flagged for Tin Before Phase 6 Starts
-
-No Phase 6 formal runs will start until Tin confirms the four operational decisions below:
-
-1. **Pinned Phase 6 Run Commit:**
-   - *Option A (Recommended):* Pin the post-Phase 5.7 docs merge commit on `main` (zero code diff from `941191b2`, keeps `docs/PHASE6_READINESS_HANDOFF.md` in the pinned tree).
-   - *Option B:* Pin `941191b2bb4aae410718aa932b8e0bf1ddef51f4` directly.
-2. **Host Topology (Single-Host vs. Multi-Operator Split):**
-   - *Option A (Recommended for clean latency/VRAM comparability):* Run all formal arms on Hem's RTX 4060 8 GB / Ollama `0.40.22` host (after installing `bge-m3:latest` and `docling 2.156.0` locally), while Pissoth runs D1–D3 early if needed to unblock verification.
-   - *Option B:* Split across Hem (Groups A–C), Pissoth (Group D), and Chhunhour (Group E), recording hardware differences in `run.json` and keeping wall-time comparisons within-host only.
-3. **E6 Default Verifier Coverage Field:**
-   - *Recommendation:* Keep the existing `src/retrieval/claim_verifier.py` contract as-is for Phase 6 (recording `claim_level_coverage="unavailable"` / `"unavailable_partial_unsupported_only"`, `claim_counts=None`) rather than altering the verifier schema mid-milestone.
-4. **E3 Full Corpus vs. Scoped Caching Order:**
-   - *Recommendation:* Run D4 on 1 digital PDF first to verify cache and timing, then run the full 274-page cached `e3-docling-text` formal arm once (~3.5 hrs CPU, reused if needed).
