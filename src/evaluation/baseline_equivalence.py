@@ -3,11 +3,13 @@
 Implements the deterministic equivalence checks defined in Phase 5.2 Design Section 6:
 - Distinguishes historical E0 (frozen at 6f98361), legacy-path replay, and
   all-off coordinator control (execution_path='coordinator', E1-E7 disabled).
-- Uses saved-response replay (intercepting only Ollama ``post_chat``) so both
-  paths execute their exact real extraction, FTS5 BM25 ranking, evidence selection,
-  160 DPI image rendering, prompt construction, JSON parsing, citation resolution,
-  refusal, and blocked-error handling without stochastic LLM reply drift.
-- Reports deterministic mismatches separately from timing/overhead measurements.
+- Compares actual extraction fingerprints captured by each path (never re-indexing
+  coordinator pages through the legacy extractor).
+- Explicitly records replay source (``recorded_replies`` vs
+  ``canned_synthetic_fixtures``) and requires complete case coverage when
+  recorded replies are supplied.
+- Tracks ``deterministic_parity``, ``full_suite_complete``, and
+  ``phase5_6_pass`` separately so matching partial/blocked runs cannot pass Phase 5.6.
 - Emits sanitized aggregate reports only (no PDF text, questions, or scoring keys).
 """
 
@@ -49,6 +51,26 @@ def _load_manifest(
     resolved = (SUITES_DIR / SUITES[suite]).resolve()
     raw = resolved.read_bytes()
     return resolved, hashlib.sha256(raw).hexdigest(), json.loads(raw)
+
+
+def load_recorded_replies_jsonl(path: Path) -> dict[str, Any]:
+    """Load private recorded ``raw_response`` entries keyed by ``case_id`` from JSONL."""
+    replies: dict[str, Any] = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        rec = json.loads(line)
+        if rec.get("type") != "query":
+            continue
+        cid = rec.get("case_id")
+        if not isinstance(cid, str) or not cid.strip():
+            raise ValueError("Recorded query record missing valid case_id.")
+        if cid in replies:
+            raise ValueError(f"Duplicate case_id {cid!r} in recorded replies.")
+        if "raw_response" not in rec or rec["raw_response"] is None:
+            raise ValueError(f"Recorded query {cid!r} missing raw_response.")
+        replies[cid] = rec["raw_response"]
+    return replies
 
 
 def _default_saved_reply(case_id: str) -> dict[str, Any]:
@@ -189,7 +211,7 @@ def _run_coordinator_control_replay(
     require_clean_git: bool,
     output_root: Path,
 ) -> tuple[dict[str, Any], dict[str, float]]:
-    """Run all-off coordinator control with identical saved-response replay."""
+    """Run all-off coordinator control and read extraction fingerprints from its own run."""
     config = ExperimentConfig(
         execution_path="coordinator",
         run_kind="diagnostic",
@@ -209,7 +231,6 @@ def _run_coordinator_control_replay(
             raise reply
         return reply
 
-    # Track current case_id cleanly by wrapping the reader entrypoint with zero behavior change.
     question_to_id: dict[str, str] = {}
     _, _, manifest = _load_manifest(suite, manifest_path, manifest_sha256)
     for q in manifest["questions"]:
@@ -256,21 +277,8 @@ def _run_coordinator_control_replay(
     index_rec = next(r for r in records if r["type"] == "index")
     query_recs = [r for r in records if r["type"] == "query"]
 
-    # Re-read extracted page hashes directly from baseline extractor for identical page-level check.
-    db = sqlite3.connect(":memory:")
-    try:
-        pr.index_pdfs(db, manifest["documents"], input_dir.resolve())
-        rows = db.execute("SELECT source, page, route, body FROM pages ORDER BY source, page").fetchall()
-        pages = [
-            {
-                "page_id": canonical_page_id(source, page),
-                "route": route,
-                "body_sha256": hashlib.sha256(body.encode("utf-8")).hexdigest(),
-            }
-            for source, page, route, body in rows
-        ]
-    finally:
-        db.close()
+    # Read actual Stage 1 extraction fingerprints emitted by the coordinator run itself.
+    pages = list(index_rec["page_fingerprints"])
 
     queries_out: dict[str, dict[str, Any]] = {}
     retrieval_total = 0.0
@@ -360,7 +368,7 @@ def compare_deterministic_records(
                 mismatches.append(f"{cid}:{field}_mismatch")
 
     return {
-        "deterministic_equivalent": not mismatches,
+        "deterministic_parity": not mismatches,
         "mismatches": mismatches,
         "checks": {
             "extracted_pages_equal": extracted_equal,
@@ -387,7 +395,20 @@ def run_equivalence_check(
 ) -> dict[str, Any]:
     """Run legacy replay and all-off coordinator control and return sanitized equivalence report."""
     _, verified_manifest_sha, manifest = _load_manifest(suite, manifest_path, manifest_sha256)
-    replies = saved_replies or {}
+    expected_case_ids = [q["id"] for q in manifest["questions"]]
+
+    if saved_replies is not None:
+        missing = [cid for cid in expected_case_ids if cid not in saved_replies]
+        if missing:
+            raise ValueError(
+                f"Recorded replies must cover every manifest case; missing {missing}."
+            )
+        reply_source = "recorded_replies"
+        replies = saved_replies
+    else:
+        reply_source = "canned_synthetic_fixtures"
+        replies = {}
+
     out_dir = output_root or (RESULTS_DIR / "_equivalence")
 
     legacy_rec, legacy_timings = _run_legacy_replay(
@@ -408,18 +429,28 @@ def run_equivalence_check(
         output_root=out_dir,
     )
     comparison = compare_deterministic_records(legacy_rec, coord_rec)
+    full_suite_complete = (
+        legacy_rec["completed_case_ids"] == expected_case_ids
+        and coord_rec["completed_case_ids"] == expected_case_ids
+        and legacy_rec["blocked_case_id"] is None
+        and coord_rec["blocked_case_id"] is None
+    )
+    phase5_6_pass = bool(comparison["deterministic_parity"] and full_suite_complete)
 
     return {
         "historical_e0_reference_commit": HISTORICAL_E0_COMMIT,
         "suite": suite,
         "manifest_sha256": verified_manifest_sha,
         "reader_mode": reader_mode,
+        "reply_source": reply_source,
         "page_count": len(legacy_rec["pages"]),
-        "query_count": len(manifest["questions"]),
+        "query_count": len(expected_case_ids),
         "completed_case_ids_legacy": legacy_rec["completed_case_ids"],
         "completed_case_ids_coordinator": coord_rec["completed_case_ids"],
         "blocked_case_id_legacy": legacy_rec["blocked_case_id"],
         "blocked_case_id_coordinator": coord_rec["blocked_case_id"],
+        "full_suite_complete": full_suite_complete,
+        "phase5_6_pass": phase5_6_pass,
         **comparison,
         "timing_overhead": {
             "legacy_extraction_seconds": legacy_timings["extraction_seconds"],
@@ -445,19 +476,30 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--manifest", type=Path)
     parser.add_argument("--manifest-sha256")
     parser.add_argument("--reader-mode", choices=("text", "image"), default="text")
+    parser.add_argument(
+        "--recorded-replies-jsonl",
+        type=Path,
+        help="Optional private JSONL of recorded query replies (must cover all manifest cases).",
+    )
     parser.add_argument("--output-root", type=Path)
     args = parser.parse_args(argv)
 
+    saved_replies = (
+        load_recorded_replies_jsonl(args.recorded_replies_jsonl)
+        if args.recorded_replies_jsonl is not None
+        else None
+    )
     report = run_equivalence_check(
         suite=args.suite,
         input_dir=args.input_dir,
         manifest_path=args.manifest,
         manifest_sha256=args.manifest_sha256,
         reader_mode=args.reader_mode,
+        saved_replies=saved_replies,
         output_root=args.output_root,
     )
     print(json.dumps(report, indent=2, sort_keys=True))
-    return 0 if report["deterministic_equivalent"] else 1
+    return 0 if report["phase5_6_pass"] else 1
 
 
 if __name__ == "__main__":
