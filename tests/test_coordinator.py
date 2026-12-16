@@ -1688,6 +1688,96 @@ def test_e2_abstains_on_adjacent_tables_without_blank_line(body: str, quoted_spa
     assert op0["period_verified"] is False
 
 
+def test_e2_plain_text_abstains_across_preceding_numeric_row_without_table_link():
+    """Plain-text regression: 'Operating income 120' must not borrow 'Revenue, USD millions, FY2024' across 'Revenue 80'."""
+    body = (
+        "Revenue, USD millions, FY2024\n"
+        "Revenue 80\n"
+        "Operating income 120\n"
+    )
+    page = PageEvidence(
+        canonical_page_id="plain::p1",
+        source="plain",
+        page=1,
+        extraction_method="pymupdf_tesseract",
+        extraction_version="2.2",
+        route_hint="text",
+        body=body,
+        body_sha256=hashlib.sha256(body.encode("utf-8")).hexdigest(),
+        pdf_sha256="e" * 64,
+        usable_text=True,
+    )
+    ev_set = select_evidence(
+        [
+            RankedPage(
+                canonical_page_id="plain::p1",
+                source="plain",
+                page=1,
+                rank=1,
+                strategy="bm25",
+                score=-1.0,
+                retrieval_seconds=0.001,
+            )
+        ],
+        {"plain::p1": page},
+        limit=3,
+    )
+
+    def borrowing_operating_income_proposal(_payload: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "message": {
+                "content": json.dumps(
+                    {
+                        "is_calculation": True,
+                        "operation": "difference",
+                        "operands": [
+                            {
+                                "role": "current",
+                                "name": "Operating income",
+                                "raw_value": "120",
+                                "currency": "USD",
+                                "scale": "millions",
+                                "period": "2024",
+                                "evidence_id": "E1",
+                                "quoted_span": "Operating income 120",
+                            },
+                            {
+                                "role": "baseline",
+                                "name": "Revenue",
+                                "raw_value": "80",
+                                "currency": "USD",
+                                "scale": "millions",
+                                "period": "2024",
+                                "evidence_id": "E1",
+                                "quoted_span": "Revenue 80",
+                            },
+                        ],
+                    }
+                )
+            }
+        }
+
+    calc = run_e2_calculator(
+        "Calculate the difference between operating income and revenue.",
+        ev_set,
+        proposal_caller=borrowing_operating_income_proposal,
+    )
+    assert calc.calculation_status == "abstention"
+    assert calc.proposal is not None
+    # Operand 0 ('Operating income 120') has an intervening numeric row ('Revenue 80') -> cannot borrow metadata.
+    op0 = calc.proposal.operands[0]
+    assert op0["span_verified"] is True
+    assert op0["value_verified"] is True
+    assert op0["currency_verified"] is False
+    assert op0["scale_verified"] is False
+    assert op0["period_verified"] is False
+    # Operand 1 ('Revenue 80') is directly below the header line -> remains validly linked.
+    op1 = calc.proposal.operands[1]
+    assert op1["currency_verified"] is True
+    assert op1["scale_verified"] is True
+    assert op1["period_verified"] is True
+
+
 def test_e6_against_actual_default_claim_verifier_contract(monkeypatch):
     """Gap 2 regression: exercise real src.retrieval.claim_verifier.verify_response contract."""
     import src.retrieval.claim_verifier as cv

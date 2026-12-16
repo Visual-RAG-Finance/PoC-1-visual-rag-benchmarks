@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sqlite3
 from collections.abc import Callable
 from decimal import ROUND_HALF_UP
@@ -648,8 +649,21 @@ def _build_e2_proposal_prompt(question: str, evidence_set: EvidenceSet) -> str:
     )
 
 
+_EXPLICIT_UNIT_BANNER_RE = re.compile(
+    r"\(\s*(?:amounts?\s+)?in\s+(?:[a-z$€£¥.\s]+?)?"
+    r"(?:hundreds?|thousands?|millions?|billions?|'000)\s*\)"
+    r"|\bamounts?\s+in\s+(?:[a-z$€£¥.\s]+?)?(?:hundreds?|thousands?|millions?|billions?)\b",
+    re.IGNORECASE,
+)
+
+
 def _has_non_year_numbers(text: str) -> bool:
     return any(not m["is_year_like"] for m in extract_numeric_mentions(text))
+
+
+def _is_explicit_unit_banner(text: str) -> bool:
+    """True only for explicit statement/table-wide unit banners like '(in USD millions)'."""
+    return bool(_EXPLICIT_UNIT_BANNER_RE.search(text))
 
 
 def _extract_local_operand_context(body: str, span_start: int, span_end: int) -> str:
@@ -717,10 +731,13 @@ def _extract_local_operand_context(body: str, span_start: int, span_end: int) ->
                     parts.append(row_cells[col_idx])
             return "\n".join(p for p in parts if p)
 
-    # Case 2: Plain-text table or paragraph — climb past contiguous sibling data rows
-    # of the current table into its immediate header band, then STOP at any blank line,
-    # pipe table row, or preceding data row from an earlier table/paragraph.
+    # Case 2: Plain-text table or paragraph — conservative upward link.
+    # - Immediately preceding non-numeric header line(s) are directly linked.
+    # - Across intervening numeric rows without table delimiters, ONLY an explicit
+    #   statement/table-wide unit banner (e.g. '(in USD millions)') may be linked;
+    #   never borrow arbitrary headers or periods across preceding numeric rows.
     header_lines: list[str] = []
+    crossed_numeric_row = False
     in_header_band = False
     for idx in range(target_idx - 1, -1, -1):
         line_text = offsets[idx][2]
@@ -729,13 +746,16 @@ def _extract_local_operand_context(body: str, span_start: int, span_end: int) ->
         has_nums = _has_non_year_numbers(line_text)
         if not in_header_band:
             if has_nums:
+                crossed_numeric_row = True
                 continue
             in_header_band = True
-            header_lines.append(line_text)
+            if not crossed_numeric_row or _is_explicit_unit_banner(line_text):
+                header_lines.append(line_text)
         else:
             if has_nums:
                 break
-            header_lines.append(line_text)
+            if not crossed_numeric_row or _is_explicit_unit_banner(line_text):
+                header_lines.append(line_text)
     header_lines.reverse()
     return "\n".join([*header_lines, target_line])
 
