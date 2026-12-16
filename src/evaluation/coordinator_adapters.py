@@ -522,6 +522,41 @@ def _normalize_crops(
     ]
 
 
+def _resolve_validated_evidence_ids(
+    raw: dict[str, Any],
+    evidence_set: EvidenceSet,
+) -> list[str]:
+    """Recover request-local evidence IDs (E1..E3) from reader output.
+
+    Live readers (``ask_text_pages``, ``ask_image_pages``, ``ask_cropped_image_pages``,
+    ``route_and_answer``) return validated metadata ``citations`` via
+    ``verified_page_set()`` without an ``evidence_ids`` key. Preserve explicit
+    ``evidence_ids`` when supplied; otherwise map each validated citation back to
+    its request-local ``EvidenceSet`` ID in citation order.
+    """
+    explicit = raw.get("evidence_ids")
+    if isinstance(explicit, list) and explicit:
+        return list(dict.fromkeys(str(item) for item in explicit))
+
+    valid_ids = {item.evidence_id for item in evidence_set.pages}
+    id_by_source_page = {
+        (item.page.source, item.page.page): item.evidence_id
+        for item in evidence_set.pages
+    }
+    resolved: list[str] = []
+    for citation in raw.get("citations") or []:
+        if not isinstance(citation, dict):
+            continue
+        cid = citation.get("evidence_id")
+        if isinstance(cid, str) and cid in valid_ids:
+            resolved.append(cid)
+            continue
+        key = (citation.get("source"), citation.get("page"))
+        if key in id_by_source_page:
+            resolved.append(id_by_source_page[key])
+    return list(dict.fromkeys(resolved))
+
+
 def read_evidence(
     config: ExperimentConfig,
     question: str,
@@ -617,7 +652,7 @@ def read_evidence(
         prompt=prompt,
         prompt_sha256=_sha256_text(prompt) if isinstance(prompt, str) else None,
         raw_response=raw.get("raw_response"),
-        evidence_ids=list(raw.get("evidence_ids") or []),
+        evidence_ids=[] if is_blocked else _resolve_validated_evidence_ids(raw, evidence_set),
         citations=list(raw.get("citations") or []),
         routing_trace=routing_trace,
         crops=crops,

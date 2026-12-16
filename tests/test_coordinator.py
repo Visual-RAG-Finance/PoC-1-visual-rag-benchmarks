@@ -1922,3 +1922,281 @@ def test_coordinator_cli_help_and_invalid_config_rejection():
     )
     assert bad_proc.returncode == 2
     assert "E4" in bad_proc.stderr
+
+
+def test_live_reader_shape_answered_handoff_to_e1_and_e6(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Reproduce Hem's Issue #40 D1/D2 finding: real ask_text_pages omits evidence_ids.
+
+    Validates that recovered request-local citation IDs reach both E1 and E6
+    while preserving the original reader answer and metadata citations.
+    """
+    import src.finance.validator as fv
+    import src.retrieval.claim_verifier as cv
+    import src.retrieval.page_retrieval as pr
+
+    input_dir, manifest_path, manifest_sha = _make_external_pack(
+        tmp_path,
+        questions=[{"id": "Q01", "question": "What was Alpha Corp's revenue in 2024 and 2023?"}],
+    )
+
+    monkeypatch.setattr(
+        pr,
+        "post_chat",
+        lambda _payload: {
+            "message": {
+                "content": json.dumps(
+                    {
+                        "answer": "Alpha Corp revenue was $120 million in 2024 and $100 million in 2023.",
+                        "evidence_ids": ["E1", "E2"],
+                    }
+                )
+            }
+        },
+    )
+
+    e1_seen_cited_ids: list[list[str]] = []
+    real_validate = fv.validate_financial_answer
+
+    def spy_e1(question, answer, evidence_refs, *, cited_ids=None, enabled=True):
+        e1_seen_cited_ids.append(list(cited_ids or []))
+        return real_validate(question, answer, evidence_refs, cited_ids=cited_ids, enabled=enabled)
+
+    e6_llm_calls = 0
+
+    def fake_e6_chat(_payload):
+        nonlocal e6_llm_calls
+        e6_llm_calls += 1
+        return {
+            "message": {
+                "content": json.dumps(
+                    {
+                        "verdict": "supported",
+                        "unsupported_claims": [],
+                        "reason": "E1 confirms revenue 120 in 2024 and 100 in 2023 (in USD millions).",
+                    }
+                )
+            }
+        }
+
+    monkeypatch.setattr(cv, "post_chat", fake_e6_chat)
+
+    config = ExperimentConfig.from_mapping(
+        {
+            "execution_path": "coordinator",
+            "run_kind": "diagnostic",
+            "reader": "text",
+            "e1": "observe",
+            "e6": "observe",
+        }
+    )
+    deps = CoordinatorDependencies(
+        text_reader=pr.ask_text_pages,
+        e1_validator_fn=spy_e1,
+        e6_verifier_fn=cv.verify_response,
+        ollama_model_lookup=lambda m: {"model": m, "digest": "sha256:test", "ollama_version": "0.40.22"},
+        expected_ocr_sha256=_mock_ocr_sha(input_dir),
+        require_clean_git=False,
+    )
+
+    outcome = run_experiment(
+        config=config,
+        suite="external",
+        input_dir=input_dir,
+        manifest_path=manifest_path,
+        manifest_sha256=manifest_sha,
+        output_root=tmp_path / "out",
+        deps=deps,
+    )
+    assert outcome["exit_code"] == 0
+    lines = [
+        json.loads(line)
+        for line in (Path(outcome["run_dir"]) / "responses.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    query = [r for r in lines if r["type"] == "query"][0]
+
+    # Original answer and metadata citations are preserved verbatim.
+    assert query["answer_status"] == "answered"
+    assert query["reader_result"]["answer"] == (
+        "Alpha Corp revenue was $120 million in 2024 and $100 million in 2023."
+    )
+    assert query["final_answer"] == query["reader_result"]["answer"]
+    assert len(query["reader_result"]["citations"]) == 2
+    assert query["reader_result"]["evidence_ids"] == ["E1", "E2"]
+
+    # E1 received the recovered validated citation IDs.
+    assert e1_seen_cited_ids == [["E1", "E2"]]
+    obs_by_checker = {obs["checker"]: obs for obs in query["observations"]}
+    assert obs_by_checker["e1"]["verification_status"] == "assessed"
+
+    # E6 passed Stage 1 citation protocol and invoked live LLM verification.
+    assert e6_llm_calls == 1
+    assert obs_by_checker["e6"]["verification_status"] == "assessed"
+    assert obs_by_checker["e6"]["citation_protocol_status"] == "valid"
+    assert obs_by_checker["e6"]["verdict"] == "supported"
+    assert obs_by_checker["e6"]["claim_level_coverage"] == "unavailable"
+
+
+def test_live_reader_shape_exact_not_covered_reaches_e6_protocol_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Exact NOT_COVERED refusal from real ask_text_pages must reach E6 protocol check."""
+    import src.retrieval.claim_verifier as cv
+    import src.retrieval.page_retrieval as pr
+
+    input_dir, manifest_path, manifest_sha = _make_external_pack(
+        tmp_path,
+        questions=[{"id": "Q01", "question": "What is Gamma Corp's 2025 dividend?"}],
+    )
+
+    monkeypatch.setattr(
+        pr,
+        "post_chat",
+        lambda _payload: {
+            "message": {
+                "content": json.dumps({"answer": "NOT_COVERED", "evidence_ids": []})
+            }
+        },
+    )
+
+    e1_called = False
+
+    def spy_e1(*_args, **_kwargs):
+        nonlocal e1_called
+        e1_called = True
+        raise AssertionError("E1 must not run on NOT_COVERED refusal with answer=None")
+
+    def fail_if_e6_llm_called(_payload):
+        raise AssertionError("Exact NOT_COVERED refusal must not call E6 LLM verifier")
+
+    monkeypatch.setattr(cv, "post_chat", fail_if_e6_llm_called)
+
+    config = ExperimentConfig.from_mapping(
+        {
+            "execution_path": "coordinator",
+            "run_kind": "diagnostic",
+            "reader": "text",
+            "e1": "observe",
+            "e6": "observe",
+        }
+    )
+    deps = CoordinatorDependencies(
+        text_reader=pr.ask_text_pages,
+        e1_validator_fn=spy_e1,
+        e6_verifier_fn=cv.verify_response,
+        ollama_model_lookup=lambda m: {"model": m, "digest": "sha256:test", "ollama_version": "0.40.22"},
+        expected_ocr_sha256=_mock_ocr_sha(input_dir),
+        require_clean_git=False,
+    )
+
+    outcome = run_experiment(
+        config=config,
+        suite="external",
+        input_dir=input_dir,
+        manifest_path=manifest_path,
+        manifest_sha256=manifest_sha,
+        output_root=tmp_path / "out",
+        deps=deps,
+    )
+    assert outcome["exit_code"] == 0
+    lines = [
+        json.loads(line)
+        for line in (Path(outcome["run_dir"]) / "responses.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    query = [r for r in lines if r["type"] == "query"][0]
+
+    # Original refusal state preserved; E1 not called.
+    assert query["answer_status"] == "NOT_COVERED"
+    assert query["reader_result"]["answer"] is None
+    assert query["final_answer"] is None
+    assert query["reader_result"]["evidence_ids"] == []
+    assert query["reader_result"]["citations"] == []
+    assert e1_called is False
+
+    # E6 observed the exact NOT_COVERED refusal via Stage 1 protocol check.
+    assert query["verification_status"] == "assessed"
+    assert len(query["observations"]) == 1
+    e6_obs = query["observations"][0]
+    assert e6_obs["checker"] == "e6"
+    assert e6_obs["subject_id"] == "reader"
+    assert e6_obs["verification_status"] == "assessed"
+    assert e6_obs["citation_protocol_status"] == "refusal_exact"
+    assert e6_obs["verdict"] == "refusal_exact"
+    assert e6_obs["needs_human_review"] is False
+    assert e6_obs["claim_level_coverage"] == "not_applicable"
+
+
+def test_live_reader_shape_nonstandard_not_covered_and_invalid_citation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Nonstandard NOT_COVERED with citations is flagged by E6; invalid_citation stays unvalidated."""
+    import src.retrieval.claim_verifier as cv
+    import src.retrieval.page_retrieval as pr
+
+    input_dir, manifest_path, manifest_sha = _make_external_pack(
+        tmp_path,
+        questions=[
+            {"id": "Q01", "question": "What is Gamma Corp's 2025 dividend?"},
+            {"id": "Q02", "question": "What was Beta Corp's revenue in 2024?"},
+        ],
+    )
+
+    replies = iter(
+        [
+            {"message": {"content": json.dumps({"answer": "NOT_COVERED", "evidence_ids": ["E1"]})}},
+            {"message": {"content": json.dumps({"answer": "Revenue was $250 million.", "evidence_ids": ["E9"]})}},
+        ]
+    )
+    monkeypatch.setattr(pr, "post_chat", lambda _payload: next(replies))
+    monkeypatch.setattr(
+        cv,
+        "post_chat",
+        lambda _payload: (_ for _ in ()).throw(AssertionError("LLM verifier should not be called")),
+    )
+
+    config = ExperimentConfig.from_mapping(
+        {
+            "execution_path": "coordinator",
+            "run_kind": "diagnostic",
+            "reader": "text",
+            "e6": "observe",
+        }
+    )
+    deps = CoordinatorDependencies(
+        text_reader=pr.ask_text_pages,
+        e6_verifier_fn=cv.verify_response,
+        ollama_model_lookup=lambda m: {"model": m, "digest": "sha256:test", "ollama_version": "0.40.22"},
+        expected_ocr_sha256=_mock_ocr_sha(input_dir),
+        require_clean_git=False,
+    )
+
+    outcome = run_experiment(
+        config=config,
+        suite="external",
+        input_dir=input_dir,
+        manifest_path=manifest_path,
+        manifest_sha256=manifest_sha,
+        output_root=tmp_path / "out",
+        deps=deps,
+    )
+    assert outcome["exit_code"] == 0
+    lines = [
+        json.loads(line)
+        for line in (Path(outcome["run_dir"]) / "responses.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    queries = [r for r in lines if r["type"] == "query"]
+
+    # Q01: NOT_COVERED with non-empty evidence_ids -> E6 flags refusal_nonstandard.
+    q1 = queries[0]
+    assert q1["answer_status"] == "NOT_COVERED"
+    assert q1["reader_result"]["answer"] is None
+    assert len(q1["observations"]) == 1
+    assert q1["observations"][0]["citation_protocol_status"] == "refusal_nonstandard"
+    assert q1["observations"][0]["verdict"] == "not_applicable"
+    assert q1["observations"][0]["needs_human_review"] is True
+
+    # Q02: invalid_citation from verified_page_set -> preserved, no fabricated IDs.
+    q2 = queries[1]
+    assert q2["answer_status"] == "invalid_citation"
+    assert q2["reader_result"]["answer"] is None
+    assert q2["reader_result"]["evidence_ids"] == []
+    assert q2["reader_result"]["citations"] == []

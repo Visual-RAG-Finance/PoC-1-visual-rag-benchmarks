@@ -517,7 +517,7 @@ def run_experiment(
                 # --- Stage 6: Observe with E1 / E6 (Non-mutating, dual subjects) ---
                 t6 = perf_counter()
                 observations: list[Observation] = []
-                subjects: list[tuple[str, str, list[str], dict[str, Any]]] = []
+                subjects: list[tuple[str, str | None, list[str], str | dict[str, Any]]] = []
                 if reader_result.answer is not None:
                     subjects.append(
                         (
@@ -530,6 +530,18 @@ def run_experiment(
                             },
                         )
                     )
+                elif reader_result.answer_status == "NOT_COVERED":
+                    raw_content = None
+                    if isinstance(reader_result.raw_response, dict):
+                        msg = reader_result.raw_response.get("message")
+                        if isinstance(msg, dict) and isinstance(msg.get("content"), str):
+                            raw_content = msg["content"]
+                    refusal_payload: str | dict[str, Any] = (
+                        raw_content
+                        if raw_content is not None
+                        else {"answer": "NOT_COVERED", "evidence_ids": []}
+                    )
+                    subjects.append(("reader", None, [], refusal_payload))
                 if calc_result.calculation_status == "computed" and calc_result.formatted_answer:
                     e2_ev_ids = [c["evidence_id"] for c in calc_result.citations if "evidence_id" in c]
                     subjects.append(
@@ -545,7 +557,7 @@ def run_experiment(
                     )
 
                 for subject_id, subj_answer, subj_ids, subj_reply in subjects:
-                    if config.e1 == "observe":
+                    if config.e1 == "observe" and subj_answer is not None:
                         observations.append(
                             observe_e1(
                                 subject_id,
