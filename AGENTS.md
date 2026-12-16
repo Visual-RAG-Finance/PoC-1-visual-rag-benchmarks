@@ -115,6 +115,8 @@ without runner wiring. Phase 5.4 wires the coordinator and E1–E7 adapters in
 `src/evaluation/coordinator.py`, `src/evaluation/coordinator_adapters.py`, and
 `src/evaluation/coordinator_types.py` while keeping legacy E0 entrypoints
 (`run_benchmark.py`, `src/evaluation/benchmark.py`) unchanged.
+For Phase 5.7 readiness and Phase 6 handoff rules, read
+[the Phase 6 readiness handoff](docs/PHASE6_READINESS_HANDOFF.md).
 
 Follow [the external run guide](docs/EXTERNAL_RUN.md) for Phase 3.5 and E0.
 The external suite requires a reviewed manifest digest at run and evidence check.
