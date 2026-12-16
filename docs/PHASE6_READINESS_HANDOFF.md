@@ -86,8 +86,36 @@ No formal arm runs until its prerequisite diagnostic check passes and is reviewe
 | **1a** | **D1 — Live E6 Inference** | Hem (support: Pissoth) | `qwen3:4b` E6 verifier on `--case Q01` (`development-v1`) | Live structured JSON parses cleanly; `claim_level_coverage` recorded explicitly; no transport/schema errors; latency logged. |
 | **1b** | **D2 — Live Combined E6+E7** | Hem (support: Pissoth) | `bge-m3` -> `keep_alive=0` unload -> `qwen3:4b` reader + E6 verifier on merged coordinator (`--case Q01`) | Ordered RRF (`k=60`) ranks + clean unload + live E6 observation succeed end-to-end. |
 | **1c** | **D3 — Peak VRAM / RAM Telemetry** | Hem (support: Pissoth) | Captured during D2 (`bge-m3` -> unload -> `qwen3:4b`) | Peak GPU VRAM (<= 8 GB RTX 4060) and host RAM recorded; confirm no OOM or silent CPU spill. |
-| **1d** | **D4 — E3 One-PDF Digital Smoke Test** | Hem (support: Chhunhour) | **One digital PDF** only (`--run-kind diagnostic`, `results/diagnostic/`) | Stage 0 preflight passes with `docling 2.156.0` + `--artifacts-path`; cache write/read verified; **smoke-test results excluded from formal comparison**. |
-| **1e** | **E3 Full Cache Build & Verification** | Hem (support: Chhunhour) | Full `development-v1` manifest (`65170441...`, 6 PDFs / 274 pages) after D4 passes | Build and verify full native Docling cache (`results/_cache/e3_docling`); **log cache build time, indexed pages, and unusable scanned pages separately**. |
+| **1d** | **D4 — E3 One-PDF Digital Smoke Test** | Hem (support: Chhunhour) | Separate temporary one-PDF runtime manifest (`<D4_MANIFEST>`) with its own verified digest (`<D4_MANIFEST_SHA256>`), `--run-kind diagnostic` | Approved 6-PDF `development-v1` manifest unchanged; cold run writes cache (`cache_misses == N`, `cache_hits == 0`), second warm run reads cache (`cache_hits == N`, `cache_misses == 0`); **smoke-test results excluded from formal comparison**. |
+| **1e** | **E3 Full Cache Build & Verification** | Hem (support: Chhunhour) | Unchanged approved 6-PDF `development-v1` manifest (`65170441...`, 274 pages) after D4 passes (`--run-kind diagnostic --case Q01`) | Populate & verify all 6 cache files in `results/_cache/e3_docling/` (`cache_hits + cache_misses == 274`); **log cache build time, indexed pages, and unusable scanned pages separately**. |
+
+#### D4 Executable One-PDF Docling Smoke-Test Procedure (Diagnostic Only)
+
+Because `extract_pages_docling` indexes every document listed in the supplied manifest, **do not modify** the approved 6-PDF `<DEV_DIR>/manifest.json` (`65170441...`). Instead:
+
+1. **Create a temporary one-PDF runtime manifest** outside the Git repo (e.g., `<TMP_DIR>/d4_one_pdf_manifest.json`) conforming to `src/evaluation/external.py` (`load_external`): exact top-level keys `expected_total_pages` (integer page count `N` of that single digital PDF), `documents` (1-element list copied from one digital PDF entry of `<DEV_DIR>/manifest.json`, keeping its relative `pdfs/<filename>.pdf` path and `sha256`), and `questions` (1-element list with one `{"id", "question"}` entry).
+2. **Compute its verified SHA-256 digest** (`<D4_MANIFEST_SHA256>`):
+   ```sh
+   python -c "import hashlib, pathlib; print(hashlib.sha256(pathlib.Path('<D4_MANIFEST>').read_bytes()).hexdigest())"
+   ```
+3. **Run 1 (cold cache write)** — executes Stage 0 preflight, extracts all `N` pages of the single digital PDF into `results/_cache/e3_docling/`, and writes diagnostic evidence under `results/diagnostic/`:
+   ```sh
+   python -m src.evaluation.coordinator \
+     --commit <SHA> \
+     --suite external \
+     --manifest <D4_MANIFEST> \
+     --manifest-sha256 <D4_MANIFEST_SHA256> \
+     --input-dir <DEV_DIR> \
+     --run-kind diagnostic \
+     --execution-path coordinator \
+     --reader text \
+     --e3 native_docling \
+     --artifacts-path <DOCLING_ARTIFACTS>
+   ```
+   - **Confirm cache write:** Verify a new per-document cache file `results/_cache/e3_docling/<doc_id>-<hash16>.json` exists and the first line (`"type": "index"`) of `<run_dir>/responses.jsonl` records `extraction.cache_misses == N` and `extraction.cache_hits == 0`.
+4. **Run 2 (warm cache read)** — re-run the **exact same command** above:
+   - **Confirm cache read:** Verify the new `<run_dir>/responses.jsonl` `"type": "index"` record shows `extraction.cache_hits == N`, `extraction.cache_misses == 0`, and a sharp drop in `extraction_seconds` (no re-extraction).
+5. **Preserve Step 1e (Full-Cache Build & Verification):** Once Run 1 and Run 2 pass, run one diagnostic pass against the **unchanged approved 6-PDF `development-v1` manifest** (`<DEV_DIR>/manifest.json`, SHA-256 `651704416f5b2d07948d1f523c8ed774e00285fbc8ea8767ab0009de1f2a38dd`) with `--case Q01 --run-kind diagnostic --execution-path coordinator --reader text --e3 native_docling --artifacts-path <DOCLING_ARTIFACTS>` to build and verify all 6 cache files (`cache_hits + cache_misses == 274`). Log **cache build time**, **indexed pages**, and **unusable scanned pages** separately from formal QA results. Keep all D4 and Step 1e diagnostic outputs out of formal comparisons.
 
 ### Step 2 — Formal Phase 6 Runs (`--run-kind formal --observer-failure-policy stop`, Hem's RTX 4060 8 GB)
 
@@ -103,15 +131,29 @@ Base external arguments for all `development-v1` runs:
 | **2.3** | **B — Reading / Routing** | `e5-fullpage` | `--execution-path coordinator --reader auto --e5 selective_text_first --e4 full_page` | Extraction (`baseline`) & retrieval (`bm25`) fixed. |
 | **2.4** | **B — Reading / Routing** | `e5-crop` | `--execution-path coordinator --reader auto --e5 selective_text_first --e4 crop_replacement` | Extraction & retrieval fixed. |
 | **2.5** | **B — Reading / Routing** | `e4-forced-image` | `--execution-path coordinator --reader image --e4 crop_replacement` | E4 independent of E5. |
-| **2.6** | **B — Separate Regression** | `capstone-q09-reg` | `--suite capstone --input-dir <CAPSTONE_DIR> --case Q09 --execution-path coordinator --reader image --e4 crop_replacement` | **Separate regression check only; never pooled into `development-v1`.** |
-| **2.7** | **C — Finance (E1/E2)** | `e1-text` | `--execution-path coordinator --reader text --e1 observe` | Extraction & retrieval fixed. |
-| **2.8** | **C — Finance (E1/E2)** | `e2-text` | `--execution-path coordinator --reader text --e2 automatic` | Extraction & retrieval fixed. |
-| **2.9** | **C — Finance (E1/E2)** | `e1-e2-text` | `--execution-path coordinator --reader text --e1 observe --e2 automatic` | Combined E1 + E2 on text control. |
-| **2.10** | **D — Retrieval / Verify (E6/E7)** | `e6-text` | `--execution-path coordinator --reader text --e6 observe` | Gated on D1. Missing per-claim coverage recorded explicitly. |
-| **2.11** | **D — Retrieval / Verify (E6/E7)** | `e7-dense-text` | `--execution-path coordinator --reader text --e7 dense_bge_m3` | Gated on D2–D3. Extraction fixed. |
-| **2.12** | **D — Retrieval / Verify (E6/E7)** | `e7-hybrid-text` | `--execution-path coordinator --reader text --e7 hybrid_rrf` | Gated on D2–D3. RRF `k=60`, no reranker. |
-| **2.13** | **D — Retrieval / Verify (E6/E7)** | `e6-e7-hybrid-text` | `--execution-path coordinator --reader text --e6 observe --e7 hybrid_rrf` | Gated on D1–D3. |
-| **2.14** | **E — Extraction (E3)** | `e3-docling-text` | `--execution-path coordinator --reader text --e3 native_docling --artifacts-path <DOCLING_ARTIFACTS>` | Gated on D4 + verified full cache (Step 1e). Extraction-plus-downstream arm; never labelled reading-only. |
+| **2.6** | **C — Finance (E1/E2)** | `e1-text` | `--execution-path coordinator --reader text --e1 observe` | Extraction & retrieval fixed. |
+| **2.7** | **C — Finance (E1/E2)** | `e2-text` | `--execution-path coordinator --reader text --e2 automatic` | Extraction & retrieval fixed. |
+| **2.8** | **C — Finance (E1/E2)** | `e1-e2-text` | `--execution-path coordinator --reader text --e1 observe --e2 automatic` | Combined E1 + E2 on text control. |
+| **2.9** | **D — Retrieval / Verify (E6/E7)** | `e6-text` | `--execution-path coordinator --reader text --e6 observe` | Gated on D1. Missing per-claim coverage recorded explicitly. |
+| **2.10** | **D — Retrieval / Verify (E6/E7)** | `e7-dense-text` | `--execution-path coordinator --reader text --e7 dense_bge_m3` | Gated on D2–D3. Extraction fixed. |
+| **2.11** | **D — Retrieval / Verify (E6/E7)** | `e7-hybrid-text` | `--execution-path coordinator --reader text --e7 hybrid_rrf` | Gated on D2–D3. RRF `k=60`, no reranker. |
+| **2.12** | **D — Retrieval / Verify (E6/E7)** | `e6-e7-hybrid-text` | `--execution-path coordinator --reader text --e6 observe --e7 hybrid_rrf` | Gated on D1–D3. |
+| **2.13** | **E — Extraction (E3)** | `e3-docling-text` | `--execution-path coordinator --reader text --e3 native_docling --artifacts-path <DOCLING_ARTIFACTS>` | Gated on D4 + verified full cache (Step 1e; reads 274/274 cached pages). Extraction-plus-downstream arm; never labelled reading-only. |
+
+### Step 2b — Separate Regression Check (`capstone-q09-reg`, Standalone Command)
+
+Run this **standalone** command against the original 7-PDF `capstone` input directory (`<CAPSTONE_DIR>`). Do **not** append it to the `development-v1` external command (the CLI rejects `--manifest` / `--manifest-sha256` for `--suite capstone`). Keep its evidence directory (`results/formal/<timestamp>-coord-formal-capstone-*/`) strictly separate from `development-v1` scores.
+
+```sh
+python -m src.evaluation.coordinator \
+  --commit <SHA> \
+  --suite capstone \
+  --input-dir <CAPSTONE_DIR> \
+  --case Q09 \
+  --execution-path coordinator \
+  --reader image \
+  --e4 crop_replacement
+```
 
 ---
 
