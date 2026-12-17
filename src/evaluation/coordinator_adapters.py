@@ -17,6 +17,7 @@ from pathlib import Path
 from time import perf_counter
 from typing import Any
 
+from src.core.config import OCR_SHA256
 from src.core.experiment_config import ExperimentConfig
 from src.evaluation.coordinator_types import (
     CalculationProposal,
@@ -30,7 +31,17 @@ from src.evaluation.coordinator_types import (
     SelectedEvidencePage,
 )
 from src.finance.calculator import SUPPORTED_OPERATIONS, FinancialOperand, calculate
-from src.finance.docling_compare import build_docling_converter, extract_docling_page
+from src.finance.docling_compare import (
+    DEFAULT_TESSERACT_CMD,
+    DOCLING_OCR_ENGINE,
+    DOCLING_OCR_LANG,
+    DOCLING_OCR_MODE,
+    DOCLING_OCR_SCALE,
+    build_docling_converter,
+    build_docling_tesseract_ocr_converter,
+    extract_docling_page,
+    extract_docling_tesseract_ocr_page,
+)
 from src.finance.types import (
     EvidenceRef,
     extract_currencies,
@@ -210,7 +221,11 @@ def extract_pages_docling(
         cached_by_page: dict[int, dict[str, Any]] = {}
         if cache_file.is_file():
             raw_cache = json.loads(cache_file.read_text(encoding="utf-8"))
-            if raw_cache.get("pdf_sha256") == pdf_sha and raw_cache.get("docling_version") == docling_version:
+            if (
+                raw_cache.get("pdf_sha256") == pdf_sha
+                and raw_cache.get("docling_version") == docling_version
+                and raw_cache.get("do_ocr", False) is False
+            ):
                 cached_by_page = {int(k): v for k, v in raw_cache.get("pages", {}).items()}
 
         updated_cache: dict[str, dict[str, Any]] = {}
@@ -285,6 +300,190 @@ def extract_pages_docling(
         "cache_hits": cache_hits,
         "cache_misses": cache_misses,
         "unusable_scanned_pages": unusable_pages,
+    }
+    return pages, meta
+
+
+def extract_pages_docling_tesseract_ocr(
+    documents: list[dict[str, Any]],
+    input_dir: Path,
+    *,
+    cache_dir: Path,
+    artifacts_path: Path | None = None,
+    tessdata: Path | None = None,
+    expected_ocr_sha256: str | None = OCR_SHA256,
+    tesseract_cmd: str = DEFAULT_TESSERACT_CMD,
+    converter_factory: Callable[..., tuple[Any, str, dict[str, Any]]] = build_docling_tesseract_ocr_converter,
+    page_extractor: Callable[..., dict[str, Any]] = extract_docling_tesseract_ocr_page,
+    preflight_bundle: tuple[Any, str, dict[str, Any]] | None = None,
+) -> tuple[list[PageEvidence], dict[str, Any]]:
+    """E3b: Docling TableFormer ACCURATE with Tesseract CLI OCR cached per configuration."""
+    import pymupdf
+
+    if preflight_bundle is not None:
+        converter, docling_version, ocr_info = preflight_bundle
+    else:
+        converter, docling_version, ocr_info = converter_factory(
+            artifacts_path,
+            tessdata=tessdata,
+            input_dir=input_dir,
+            expected_ocr_sha256=expected_ocr_sha256,
+            tesseract_cmd=tesseract_cmd,
+        )
+    cache_dir.mkdir(parents=True, exist_ok=True)
+
+    pages: list[PageEvidence] = []
+    cache_hits = 0
+    cache_misses = 0
+    unusable_pages: list[str] = []
+    ocr_invoked_pages: list[str] = []
+    total_numeric_tokens = 0
+    usable_pages = 0
+
+    ocr_settings_record = {
+        "engine": ocr_info.get("engine", DOCLING_OCR_ENGINE),
+        "tesseract_version": ocr_info.get("tesseract_version"),
+        "lang": list(ocr_info.get("lang", DOCLING_OCR_LANG)),
+        "mode": ocr_info.get("mode", DOCLING_OCR_MODE),
+        "scale": ocr_info.get("scale", DOCLING_OCR_SCALE),
+        "dpi": ocr_info.get("dpi", int(round(72 * DOCLING_OCR_SCALE))),
+        "traineddata_sha256": ocr_info.get("traineddata_sha256"),
+    }
+
+    for doc in documents:
+        pdf_path = input_dir / doc["file"]
+        pdf_sha = doc["sha256"]
+        with pymupdf.open(pdf_path) as pdf:
+            page_count = len(pdf)
+
+        cache_provenance = {
+            "extractor": "docling_tableformer_accurate_tesseract_ocr",
+            "pdf_sha256": pdf_sha,
+            "docling_version": docling_version,
+            "do_ocr": True,
+            "tableformer_mode": "accurate",
+            "device": "cpu",
+            **ocr_settings_record,
+        }
+        cache_key = _sha256_text(
+            json.dumps(cache_provenance, sort_keys=True, separators=(",", ":"))
+        )
+        cache_file = cache_dir / f"{doc['id']}-ocr-{cache_key[:16]}.json"
+
+        cached_by_page: dict[int, dict[str, Any]] = {}
+        if cache_file.is_file():
+            raw_cache = json.loads(cache_file.read_text(encoding="utf-8"))
+            if raw_cache.get("cache_provenance") == cache_provenance:
+                cached_by_page = {int(k): v for k, v in raw_cache.get("pages", {}).items()}
+
+        updated_cache: dict[str, dict[str, Any]] = {}
+        dirty = False
+        for page_num in range(1, page_count + 1):
+            if page_num in cached_by_page:
+                entry = cached_by_page[page_num]
+                text = str(entry["text"])
+                ocr_invoked = bool(entry.get("ocr_invoked", False))
+                numeric_tokens = int(entry.get("numeric_token_count", 0))
+                cache_hits += 1
+            else:
+                extracted = page_extractor(
+                    pdf_path,
+                    page_num,
+                    artifacts_path=artifacts_path,
+                    tessdata=tessdata,
+                    input_dir=input_dir,
+                    expected_ocr_sha256=expected_ocr_sha256,
+                    tesseract_cmd=tesseract_cmd,
+                    converter=converter,
+                    docling_version=docling_version,
+                    ocr_info=ocr_info,
+                )
+                text = str(extracted["text"])
+                ocr_invoked = bool(extracted.get("ocr_invoked", False))
+                numeric_tokens = int(extracted.get("numeric_token_count", 0))
+                entry = {
+                    "text": text,
+                    "sha256": extracted["sha256"],
+                    "seconds": extracted["seconds"],
+                    "ocr_invoked": ocr_invoked,
+                    "ocr_cell_count": int(extracted.get("ocr_cell_count", 0)),
+                    "total_cell_count": int(extracted.get("total_cell_count", 0)),
+                    "ocr_score": extracted.get("ocr_score"),
+                    "numeric_token_count": numeric_tokens,
+                }
+                cache_misses += 1
+                dirty = True
+            updated_cache[str(page_num)] = entry
+            total_numeric_tokens += numeric_tokens
+
+            usable = _is_usable_docling_text(text)
+            limitation = None if usable else "docling_tesseract_ocr_empty_page"
+            page_id = canonical_page_id(doc["id"], page_num)
+            if usable:
+                usable_pages += 1
+            else:
+                unusable_pages.append(page_id)
+            if ocr_invoked:
+                ocr_invoked_pages.append(page_id)
+
+            pages.append(
+                PageEvidence(
+                    canonical_page_id=page_id,
+                    source=doc["id"],
+                    page=page_num,
+                    extraction_method="docling_tableformer_accurate_tesseract_ocr",
+                    extraction_version=docling_version,
+                    route_hint="image" if (ocr_invoked or not usable) else "text",
+                    body=text,
+                    body_sha256=_sha256_text(text),
+                    pdf_sha256=pdf_sha,
+                    usable_text=usable,
+                    extraction_limitation=limitation,
+                )
+            )
+
+        if dirty or not cache_file.is_file():
+            cache_file.write_text(
+                json.dumps(
+                    {
+                        "source": doc["id"],
+                        "pdf_sha256": pdf_sha,
+                        "docling_version": docling_version,
+                        "do_ocr": True,
+                        "tableformer_mode": "accurate",
+                        "device": "cpu",
+                        "ocr_settings": ocr_settings_record,
+                        "cache_provenance": cache_provenance,
+                        "pages": updated_cache,
+                    },
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+    meta = {
+        "extractor": "docling_tableformer_accurate_tesseract_ocr",
+        "docling_version": docling_version,
+        "do_ocr": True,
+        "tableformer_mode": "accurate",
+        "device": "cpu",
+        "ocr_engine": ocr_settings_record["engine"],
+        "tesseract_version": ocr_settings_record["tesseract_version"],
+        "ocr_lang": ocr_settings_record["lang"],
+        "ocr_mode": ocr_settings_record["mode"],
+        "ocr_scale": ocr_settings_record["scale"],
+        "ocr_dpi": ocr_settings_record["dpi"],
+        "ocr_traineddata_sha256": ocr_settings_record["traineddata_sha256"],
+        "cache_hits": cache_hits,
+        "cache_misses": cache_misses,
+        "total_pages": len(pages),
+        "usable_pages": usable_pages,
+        "empty_or_placeholder_pages": unusable_pages,
+        "unusable_scanned_pages": unusable_pages,
+        "ocr_invoked_pages": ocr_invoked_pages,
+        "ocr_invoked_page_count": len(ocr_invoked_pages),
+        "total_numeric_tokens": total_numeric_tokens,
     }
     return pages, meta
 

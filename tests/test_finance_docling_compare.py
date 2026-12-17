@@ -217,6 +217,7 @@ def test_extract_current_page_ocr_parity_available_missing_and_invalid_resources
     # 2. Invalid/corrupted or checksum-mismatched tessdata blocks comparison.
     tess_dir = tmp_path / "tessdata"
     tess_dir.mkdir()
+    _add_tsv_config(tess_dir)
     trained = tess_dir / "eng.traineddata"
     trained.write_bytes(b"")
     with pytest.raises(RuntimeError, match="OCR blocked"):
@@ -635,3 +636,425 @@ def test_financial_table_alignment_repeated_values_missing_cell_and_neutral_disp
         assert "docling_column" in entry
         assert "expected_column" not in entry
         assert "actual_docling_column" not in entry
+
+
+def _add_tsv_config(tess_dir: Path) -> None:
+    cfg_dir = tess_dir / "configs"
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    (cfg_dir / "tsv").write_text("tessedit_create_tsv 1\n", encoding="utf-8")
+
+
+def test_resolve_tesseract_cli_fails_explicitly_on_missing_or_invalid_dependencies(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tess_dir = tmp_path / "tessdata"
+    tess_dir.mkdir()
+    _add_tsv_config(tess_dir)
+    trained = tess_dir / "eng.traineddata"
+    trained.write_bytes(b"valid-test-traineddata-bytes")
+    trained_sha = hashlib.sha256(trained.read_bytes()).hexdigest()
+
+    # 1. Missing tesseract CLI binary.
+    monkeypatch.setattr(e3.shutil, "which", lambda _cmd: None)
+    with pytest.raises(RuntimeError, match="Tesseract CLI"):
+        e3.resolve_tesseract_cli(tessdata=tess_dir, expected_ocr_sha256=trained_sha)
+
+    # 2. --version failure.
+    fake_bin = tmp_path / "tesseract.exe"
+    fake_bin.write_bytes(b"fake")
+    monkeypatch.setattr(
+        e3.subprocess,
+        "run",
+        lambda cmd, **kwargs: SimpleNamespace(returncode=1, stdout="", stderr="broken binary"),
+    )
+    with pytest.raises(RuntimeError, match="tesseract --version"):
+        e3.resolve_tesseract_cli(
+            tesseract_cmd=str(fake_bin),
+            tessdata=tess_dir,
+            expected_ocr_sha256=trained_sha,
+        )
+
+    # 3. Missing or checksum-mismatched eng.traineddata.
+    monkeypatch.setattr(
+        e3.subprocess,
+        "run",
+        lambda cmd, **kwargs: SimpleNamespace(
+            returncode=0,
+            stdout="tesseract 5.4.0\n" if "--version" in cmd else "List of available languages in \"...\" (1):\neng\n",
+            stderr="",
+        ),
+    )
+    with pytest.raises(RuntimeError, match="checksum"):
+        e3.resolve_tesseract_cli(
+            tesseract_cmd=str(fake_bin),
+            tessdata=tess_dir,
+            expected_ocr_sha256=e3.OCR_SHA256,
+        )
+
+    # 4. --list-langs missing 'eng'.
+    monkeypatch.setattr(
+        e3.subprocess,
+        "run",
+        lambda cmd, **kwargs: SimpleNamespace(
+            returncode=0,
+            stdout="tesseract 5.4.0\n" if "--version" in cmd else "List of available languages (1):\nfra\n",
+            stderr="",
+        ),
+    )
+    with pytest.raises(RuntimeError, match="eng"):
+        e3.resolve_tesseract_cli(
+            tesseract_cmd=str(fake_bin),
+            tessdata=tess_dir,
+            expected_ocr_sha256=trained_sha,
+        )
+
+
+def test_build_docling_tesseract_ocr_converter_configures_ocr_and_restores_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tess_dir = tmp_path / "tessdata"
+    tess_dir.mkdir()
+    _add_tsv_config(tess_dir)
+    trained = tess_dir / "eng.traineddata"
+    trained.write_bytes(b"valid-test-traineddata-bytes")
+    trained_sha = hashlib.sha256(trained.read_bytes()).hexdigest()
+    fake_bin = tmp_path / "tesseract.exe"
+    fake_bin.write_bytes(b"fake")
+
+    monkeypatch.setattr(
+        e3.subprocess,
+        "run",
+        lambda cmd, **kwargs: SimpleNamespace(
+            returncode=0,
+            stdout="tesseract 5.4.0\n" if "--version" in cmd else "List of available languages (1):\neng\n",
+            stderr="",
+        ),
+    )
+    monkeypatch.setattr(e3, "find_spec", lambda name: object())
+    monkeypatch.setattr(e3, "version", lambda name: "2.156.0-test")
+
+    seen_env_during_init: list[str | None] = []
+    captured_pipeline_opts: list[Any] = []
+
+    class FakeConverter:
+        def __init__(self, *, format_options: dict) -> None:
+            opts = format_options["pdf"].pipeline_options
+            captured_pipeline_opts.append(opts)
+
+        def initialize_pipeline(self, fmt: Any) -> None:
+            seen_env_during_init.append(e3.os.environ.get("TESSDATA_PREFIX"))
+            assert fmt == "pdf"
+
+    docling_modules = {
+        "accelerator_options": {
+            "AcceleratorDevice": SimpleNamespace(CPU="cpu"),
+            "AcceleratorOptions": lambda **kwargs: SimpleNamespace(**kwargs),
+        },
+        "base_models": {
+            "ConversionStatus": SimpleNamespace(SUCCESS="success"),
+            "InputFormat": SimpleNamespace(PDF="pdf"),
+        },
+        "pipeline_options": {
+            "OcrMode": SimpleNamespace(DEFAULT="default"),
+            "PdfPipelineOptions": lambda **kwargs: SimpleNamespace(
+                table_structure_options=SimpleNamespace(), **kwargs
+            ),
+            "TableFormerMode": SimpleNamespace(ACCURATE="accurate"),
+            "TesseractCliOcrOptions": lambda **kwargs: SimpleNamespace(**kwargs),
+        },
+    }
+    for name, attrs in docling_modules.items():
+        monkeypatch.setitem(sys.modules, f"docling.datamodel.{name}", SimpleNamespace(**attrs))
+    monkeypatch.setitem(
+        sys.modules,
+        "docling.document_converter",
+        SimpleNamespace(
+            DocumentConverter=FakeConverter, PdfFormatOption=lambda **k: SimpleNamespace(**k)
+        ),
+    )
+
+    monkeypatch.setenv("TESSDATA_PREFIX", "ORIGINAL_PREFIX")
+    converter, doc_ver, ocr_info = e3.build_docling_tesseract_ocr_converter(
+        artifacts_path=tmp_path / "models",
+        tessdata=tess_dir,
+        expected_ocr_sha256=trained_sha,
+        tesseract_cmd=str(fake_bin),
+    )
+    assert converter is not None
+    assert doc_ver == "2.156.0-test"
+    assert seen_env_during_init == [str(tess_dir.resolve())]
+    assert e3.os.environ.get("TESSDATA_PREFIX") == "ORIGINAL_PREFIX"
+
+    opts = captured_pipeline_opts[0]
+    assert opts.do_ocr is True
+    assert opts.do_table_structure is True
+    assert opts.table_structure_options.mode == "accurate"
+    assert opts.accelerator_options.device == "cpu"
+    assert opts.artifacts_path == (tmp_path / "models").resolve()
+    assert opts.ocr_options.lang == ["eng"]
+    assert opts.ocr_options.tesseract_cmd == str(fake_bin.resolve())
+    assert opts.ocr_options.path == str(tess_dir.resolve())
+    assert opts.ocr_options.mode == "default"
+    assert opts.ocr_options.scale == 3.0
+    assert ocr_info["engine"] == "tesseract_cli"
+    assert ocr_info["tesseract_version"] == "tesseract 5.4.0"
+    assert ocr_info["traineddata_sha256"] == trained_sha
+
+    # Ensure TESSDATA_PREFIX is still restored when initialize_pipeline raises.
+    class FailingInitConverter(FakeConverter):
+        def initialize_pipeline(self, fmt: Any) -> None:
+            raise RuntimeError("tesseract init boom")
+
+    monkeypatch.setitem(
+        sys.modules,
+        "docling.document_converter",
+        SimpleNamespace(
+            DocumentConverter=FailingInitConverter, PdfFormatOption=lambda **k: SimpleNamespace(**k)
+        ),
+    )
+    monkeypatch.delenv("TESSDATA_PREFIX", raising=False)
+    with pytest.raises(RuntimeError, match="tesseract init boom"):
+        e3.build_docling_tesseract_ocr_converter(
+            tessdata=tess_dir,
+            expected_ocr_sha256=trained_sha,
+            tesseract_cmd=str(fake_bin),
+        )
+    assert "TESSDATA_PREFIX" not in e3.os.environ
+
+
+def test_build_docling_tesseract_ocr_converter_rejects_missing_docling_or_tesseract_options(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(e3, "find_spec", lambda name: None)
+    with pytest.raises(RuntimeError, match="Docling is missing"):
+        e3.build_docling_tesseract_ocr_converter(artifacts_path=tmp_path)
+
+    tess_dir = tmp_path / "tessdata"
+    tess_dir.mkdir()
+    _add_tsv_config(tess_dir)
+    trained = tess_dir / "eng.traineddata"
+    trained.write_bytes(b"valid-test-traineddata-bytes")
+    trained_sha = hashlib.sha256(trained.read_bytes()).hexdigest()
+    fake_bin = tmp_path / "tesseract.exe"
+    fake_bin.write_bytes(b"fake")
+    monkeypatch.setattr(
+        e3.subprocess,
+        "run",
+        lambda cmd, **kwargs: SimpleNamespace(
+            returncode=0,
+            stdout="tesseract 5.4.0\n" if "--version" in cmd else "List of available languages (1):\neng\n",
+            stderr="",
+        ),
+    )
+    monkeypatch.setattr(e3, "find_spec", lambda name: object())
+    monkeypatch.setitem(
+        sys.modules,
+        "docling.datamodel.accelerator_options",
+        SimpleNamespace(AcceleratorDevice=SimpleNamespace(CPU="cpu"), AcceleratorOptions=object),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "docling.datamodel.base_models",
+        SimpleNamespace(InputFormat=SimpleNamespace(PDF="pdf")),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "docling.datamodel.pipeline_options",
+        SimpleNamespace(OcrMode=object, PdfPipelineOptions=object, TableFormerMode=object),  # missing TesseractCliOcrOptions
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "docling.document_converter",
+        SimpleNamespace(DocumentConverter=object, PdfFormatOption=object),
+    )
+    with pytest.raises(RuntimeError, match="TesseractCliOcrOptions"):
+        e3.build_docling_tesseract_ocr_converter(
+            tessdata=tess_dir,
+            expected_ocr_sha256=trained_sha,
+            tesseract_cmd=str(fake_bin),
+        )
+
+
+def test_extract_docling_tesseract_ocr_page_tracks_ocr_cells_and_failures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(
+        sys.modules,
+        "docling.datamodel.base_models",
+        SimpleNamespace(ConversionStatus=SimpleNamespace(SUCCESS="success", FAILURE="failure")),
+    )
+    pdf_path = tmp_path / "sample.pdf"
+    pdf_path.write_bytes(b"%PDF-1.4")
+
+    ocr_info = {
+        "engine": "tesseract_cli",
+        "tesseract_version": "tesseract 5.4.0",
+        "lang": ["eng"],
+        "mode": "default",
+        "scale": 3.0,
+        "dpi": 216,
+        "traineddata_sha256": "a" * 64,
+    }
+
+    class FakeScannedConverter:
+        def convert(self, source: Path, *, page_range: tuple[int, int]) -> SimpleNamespace:
+            return SimpleNamespace(
+                status="success",
+                pages=[
+                    SimpleNamespace(
+                        cells=[
+                            SimpleNamespace(from_ocr=True),
+                            SimpleNamespace(from_ocr=True),
+                            SimpleNamespace(from_ocr=False),
+                        ]
+                    )
+                ],
+                document=SimpleNamespace(
+                    export_to_markdown=lambda: "| Item | 2024 |\n| --- | ---: |\n| Cash | 125.50 |"
+                ),
+            )
+
+    scanned = e3.extract_docling_tesseract_ocr_page(
+        pdf_path,
+        1,
+        converter=FakeScannedConverter(),
+        docling_version="2.156.0",
+        ocr_info=ocr_info,
+    )
+    assert scanned["extractor"] == "docling_tableformer_accurate_tesseract_ocr"
+    assert scanned["do_ocr"] is True
+    assert scanned["ocr_engine"] == "tesseract_cli"
+    assert scanned["ocr_invoked"] is True
+    assert scanned["ocr_cell_count"] == 2
+    assert scanned["total_cell_count"] == 3
+    assert scanned["numeric_token_count"] == 1
+
+    class FakeDigitalConverter:
+        def convert(self, source: Path, *, page_range: tuple[int, int]) -> SimpleNamespace:
+            return SimpleNamespace(
+                status="success",
+                pages=[SimpleNamespace(cells=[SimpleNamespace(from_ocr=False)])],
+                document=SimpleNamespace(export_to_markdown=lambda: "Revenue was 500 in 2024."),
+            )
+
+    digital = e3.extract_docling_tesseract_ocr_page(
+        pdf_path,
+        1,
+        converter=FakeDigitalConverter(),
+        docling_version="2.156.0",
+        ocr_info=ocr_info,
+    )
+    assert digital["ocr_invoked"] is False
+    assert digital["ocr_cell_count"] == 0
+    assert digital["total_cell_count"] == 1
+    assert digital["numeric_token_count"] == 1
+
+    class FailingConverter:
+        def convert(self, source: Path, *, page_range: tuple[int, int]) -> SimpleNamespace:
+            return SimpleNamespace(status="failure", errors=["ocr_timeout"])
+
+    with pytest.raises(RuntimeError, match="Docling Tesseract OCR conversion failed"):
+        e3.extract_docling_tesseract_ocr_page(
+            pdf_path,
+            1,
+            converter=FailingConverter(),
+            docling_version="2.156.0",
+            ocr_info=ocr_info,
+        )
+
+    # Docling 2.156.0 unloads page.cells after assembly; OCR cells live in page.assembled.elements
+    # and OCR confidence lives in result.confidence.ocr_score.
+    class UnloadedPageConverter:
+        def convert(self, source: Path, *, page_range: tuple[int, int]) -> SimpleNamespace:
+            return SimpleNamespace(
+                status="success",
+                confidence=SimpleNamespace(ocr_score=0.92),
+                pages=[
+                    SimpleNamespace(
+                        cells=[],
+                        assembled=SimpleNamespace(
+                            elements=[
+                                SimpleNamespace(
+                                    cluster=SimpleNamespace(
+                                        cells=[
+                                            SimpleNamespace(from_ocr=True),
+                                            SimpleNamespace(from_ocr=True),
+                                        ]
+                                    )
+                                )
+                            ]
+                        ),
+                    )
+                ],
+                document=SimpleNamespace(
+                    export_to_markdown=lambda: "| Cash | 450 |"
+                ),
+            )
+
+    unloaded = e3.extract_docling_tesseract_ocr_page(
+        pdf_path,
+        1,
+        converter=UnloadedPageConverter(),
+        docling_version="2.156.0",
+        ocr_info=ocr_info,
+    )
+    assert unloaded["ocr_invoked"] is True
+    assert unloaded["ocr_cell_count"] == 2
+    assert unloaded["total_cell_count"] == 2
+    assert unloaded["ocr_score"] == 0.92
+
+
+def test_resolve_tesseract_cli_requires_or_stages_tsv_config_without_mutating_input_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    input_dir = tmp_path / "pack"
+    in_tess = input_dir / "tessdata"
+    in_tess.mkdir(parents=True)
+    trained = in_tess / "eng.traineddata"
+    trained.write_bytes(b"pinned-eng-bytes")
+    trained_sha = hashlib.sha256(trained.read_bytes()).hexdigest()
+
+    bin_dir = tmp_path / "tesseract_bin"
+    bin_dir.mkdir()
+    fake_bin = bin_dir / "tesseract.exe"
+    fake_bin.write_bytes(b"fake")
+
+    seen_cmds: list[list[str]] = []
+
+    def fake_run(cmd: list[str], **kwargs: Any) -> SimpleNamespace:
+        seen_cmds.append(list(cmd))
+        return SimpleNamespace(
+            returncode=0,
+            stdout="tesseract 5.4.0\n" if "--version" in cmd else "List of available languages (1):\neng\n",
+            stderr="",
+        )
+
+    monkeypatch.setattr(e3.subprocess, "run", fake_run)
+    monkeypatch.delenv("TESSDATA_PREFIX", raising=False)
+
+    # 1. Missing configs/tsv in both input_dir/tessdata and Tesseract installation fails at preflight.
+    with pytest.raises(RuntimeError, match="configs/tsv"):
+        e3.resolve_tesseract_cli(
+            tesseract_cmd=str(fake_bin),
+            input_dir=input_dir,
+            expected_ocr_sha256=trained_sha,
+            staging_root=tmp_path / "stage",
+        )
+
+    # 2. When Tesseract installation ships configs/tsv, stage a runtime dir with pinned eng.traineddata.
+    _add_tsv_config(bin_dir / "tessdata")
+    info = e3.resolve_tesseract_cli(
+        tesseract_cmd=str(fake_bin),
+        input_dir=input_dir,
+        expected_ocr_sha256=trained_sha,
+        staging_root=tmp_path / "stage",
+    )
+    assert info["tessdata_mode"] == "staged_with_cli_tsv_config"
+    assert info["source_tessdata_dir"] == str(in_tess.resolve())
+    staged_dir = Path(info["tessdata_dir"])
+    assert staged_dir != in_tess.resolve()
+    assert (staged_dir / "configs" / "tsv").is_file()
+    assert hashlib.sha256((staged_dir / "eng.traineddata").read_bytes()).hexdigest() == trained_sha
+    # Original input_dir/tessdata was never mutated.
+    assert not (in_tess / "configs").exists()
+    assert ["--tessdata-dir", str(staged_dir), "--list-langs"] in [c[-3:] for c in seen_cmds]

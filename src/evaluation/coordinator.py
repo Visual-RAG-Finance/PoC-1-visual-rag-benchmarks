@@ -29,6 +29,7 @@ from src.evaluation.coordinator_adapters import (
     build_dense_retriever,
     extract_pages_baseline,
     extract_pages_docling,
+    extract_pages_docling_tesseract_ocr,
     observe_e1,
     observe_e6,
     populate_fts5_from_pages,
@@ -44,7 +45,13 @@ from src.evaluation.coordinator_types import (
     QueryResult,
 )
 from src.evaluation.external import load_external
-from src.finance.docling_compare import build_docling_converter, extract_docling_page
+from src.finance.docling_compare import (
+    DEFAULT_TESSERACT_CMD,
+    build_docling_converter,
+    build_docling_tesseract_ocr_converter,
+    extract_docling_page,
+    extract_docling_tesseract_ocr_page,
+)
 from src.finance.validator import validate_financial_answer
 from src.retrieval.bge_m3_retrieval import unload_embed_model, verify_bge_m3_model
 from src.retrieval.claim_verifier import verify_response
@@ -131,6 +138,11 @@ class CoordinatorDependencies:
     legacy_dispatcher: Callable[[dict[str, Any]], dict[str, Any]] = _default_legacy_dispatcher
     docling_converter_factory: Callable[[Path | None], tuple[Any, str]] = build_docling_converter
     docling_page_extractor: Callable[..., dict[str, Any]] = extract_docling_page
+    docling_ocr_converter_factory: Callable[..., tuple[Any, str, dict[str, Any]]] = (
+        build_docling_tesseract_ocr_converter
+    )
+    docling_ocr_page_extractor: Callable[..., dict[str, Any]] = extract_docling_tesseract_ocr_page
+    tesseract_cmd: str = DEFAULT_TESSERACT_CMD
     bge_m3_verifier: Callable[[], dict[str, Any]] = verify_bge_m3_model
     bge_m3_embedder: Callable[..., list[list[float]]] | None = None
     bge_m3_unloader: Callable[[], None] = unload_embed_model
@@ -303,9 +315,17 @@ def run_experiment(
     else:
         questions = list(manifest["questions"])
 
-    # E3 preflight: verify Docling converter/artifacts before inference (never revert).
+    # E3 preflight: verify Docling converter/artifacts (and Tesseract CLI for E3b) before inference.
+    docling_ocr_preflight: tuple[Any, str, dict[str, Any]] | None = None
     if config.e3 == "native_docling":
         active_deps.docling_converter_factory(artifacts_path)
+    elif config.e3 == "docling_tesseract_ocr":
+        docling_ocr_preflight = active_deps.docling_ocr_converter_factory(
+            artifacts_path,
+            input_dir=resolved_input,
+            expected_ocr_sha256=active_deps.expected_ocr_sha256,
+            tesseract_cmd=active_deps.tesseract_cmd,
+        )
 
     # --- Stage 1: Extract / Index (Frozen once per configuration) ---
     started = datetime.now(UTC)
@@ -327,6 +347,21 @@ def run_experiment(
                 artifacts_path=artifacts_path,
                 converter_factory=active_deps.docling_converter_factory,
                 page_extractor=active_deps.docling_page_extractor,
+            )
+            issuers = {doc["id"]: doc.get("issuer", "") for doc in manifest["documents"]}
+            index_stats = populate_fts5_from_pages(database, pages, issuers)
+        elif config.e3 == "docling_tesseract_ocr":
+            e3b_cache = cache_dir or (RESULTS_DIR / "_cache" / "e3b_docling_tesseract_ocr")
+            pages, extraction_meta = extract_pages_docling_tesseract_ocr(
+                manifest["documents"],
+                resolved_input,
+                cache_dir=e3b_cache,
+                artifacts_path=artifacts_path,
+                expected_ocr_sha256=active_deps.expected_ocr_sha256,
+                tesseract_cmd=active_deps.tesseract_cmd,
+                converter_factory=active_deps.docling_ocr_converter_factory,
+                page_extractor=active_deps.docling_ocr_page_extractor,
+                preflight_bundle=docling_ocr_preflight,
             )
             issuers = {doc["id"]: doc.get("issuer", "") for doc in manifest["documents"]}
             index_stats = populate_fts5_from_pages(database, pages, issuers)
@@ -682,6 +717,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--input-dir", type=Path, required=True)
     parser.add_argument("--case", action="append", help="Optional question ID filter.")
     parser.add_argument("--artifacts-path", type=Path, help="Local Docling artifacts directory.")
+    parser.add_argument(
+        "--tesseract-cmd",
+        default=DEFAULT_TESSERACT_CMD,
+        help="Tesseract CLI binary path or command name for E3b (docling_tesseract_ocr).",
+    )
     parser.add_argument("--output-root", type=Path, help="Override results root directory.")
     parser.add_argument(
         "--legacy-answer-mode", choices=("auto", "text", "image"),
@@ -726,6 +766,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error(str(error))
 
     try:
+        deps = (
+            CoordinatorDependencies(tesseract_cmd=raw_args["tesseract_cmd"])
+            if raw_args.get("tesseract_cmd") != DEFAULT_TESSERACT_CMD
+            else None
+        )
         outcome = run_experiment(
             config=config,
             suite=raw_args["suite"],
@@ -743,6 +788,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             legacy_multiple_pages=(
                 True if raw_args.get("legacy_multiple_pages") else None
             ),
+            deps=deps,
         )
     except (ValueError, OSError, RuntimeError) as error:
         parser.exit(2, f"Coordinator preflight/execution error: {error}\n")
