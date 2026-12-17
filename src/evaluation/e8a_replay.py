@@ -8,7 +8,7 @@ archive or run folder) through the exact same reader-visible evidence parser and
 - Performs ZERO fresh PDF extraction (strictly verifies reader-visible prompt and
   ``body_sha256`` hashes on direct text reads).
 - Never reuses a prior E6 verdict as verification of changed text.
-- Never reads scoring keys, reviewer notes, or ``unseen-v1``.
+- Never reads scoring keys, reviewer notes, or sealed holdout datasets.
 - Fails closed on any archive, responses, provenance, configuration, or prompt
   integrity error.
 """
@@ -356,6 +356,12 @@ def replay_saved_responses(
                         "header_span": fd.header_span or "",
                         "header_offset_start": fd.header_offsets[0] if fd.header_offsets else "",
                         "header_offset_end": fd.header_offsets[1] if fd.header_offsets else "",
+                        "currency_source_span": fd.currency_source_span or "",
+                        "currency_source_offset_start": fd.currency_source_offsets[0] if fd.currency_source_offsets else "",
+                        "currency_source_offset_end": fd.currency_source_offsets[1] if fd.currency_source_offsets else "",
+                        "scale_source_span": fd.scale_source_span or "",
+                        "scale_source_offset_start": fd.scale_source_offsets[0] if fd.scale_source_offsets else "",
+                        "scale_source_offset_end": fd.scale_source_offsets[1] if fd.scale_source_offsets else "",
                         "human_review_currency_supported": "",
                         "human_review_scale_supported": "",
                         "human_review_notes": "",
@@ -422,6 +428,12 @@ def replay_saved_responses(
         "header_span",
         "header_offset_start",
         "header_offset_end",
+        "currency_source_span",
+        "currency_source_offset_start",
+        "currency_source_offset_end",
+        "scale_source_span",
+        "scale_source_offset_start",
+        "scale_source_offset_end",
         "human_review_currency_supported",
         "human_review_scale_supported",
         "human_review_notes",

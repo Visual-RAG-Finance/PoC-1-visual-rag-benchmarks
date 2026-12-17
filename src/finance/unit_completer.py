@@ -4,17 +4,19 @@ Resolves omitted currency and measurement scale in direct answered text reads
 without modifying shared E1 (``src/finance/validator.py``), shared types
 (``src/finance/types.py``), or shared E6 (``src/retrieval/claim_verifier.py``).
 
-Design invariants (Issue #46 / Phase 6B):
-- Trigger only when frozen E1 flags ``MISSING_CURRENCY`` or ``MISSING_SCALE``.
-- Use a single verified reader-visible prompt parser in both live and offline replay.
-- Preserve exact numerical literals, signs, parentheses, precision, dates, and citations.
-- Preserve literal ``$`` without inferring an ISO currency code.
-- Support local currency symbols including ``S$`` / ``SGD`` and table exceptions
-  (EPS, per-share, percentages, counts, dates, stock codes, ratios).
-- Permit partial completion of independently supported fields while skipping
-  ambiguous fields, repeated conflicting values, and noisy OCR headers.
-- Reject the entire proposed edit on any invariant failure, conflicting edit,
-  new E1 validation error, or unresolved targeted omission.
+Generalization & anti-overfitting guarantees (Issue #46 / Phase 6B):
+- Zero hardcoded question IDs, document names, company names, expected answers,
+  or benchmark-specific currency lookup tables.
+- Dynamic extraction using the full active ISO 4217 currency code set, generic
+  currency symbols, and standard currency names/aliases.
+- Strict non-inference on ambiguous symbols (``$``, ``¥``, ``£``, ``Rs.``, ``kr``):
+  preserved literally without guessing a country-specific ISO code.
+- Hard verbatim traceability invariant: every added currency and every added scale
+  must trace to an exact verified substring ``body[start:end]`` inside a cited
+  reader-visible page.
+- Preserves exact numerical literals, signs, parentheses, precision, dates, and
+  citations; rejects the entire proposed edit on any invariant, traceability,
+  conflict, idempotence, or post-E8a E1 error failure.
 """
 
 from __future__ import annotations
@@ -36,80 +38,167 @@ from src.finance.validator import ValidationReport, validate_financial_answer
 
 E8A_RULE_VERSION = "e8a_v1"
 
-# Currencies recognized by frozen E1 (src/finance/types.py). Used only to know
-# whether a newly inserted currency token is within frozen E1's vocabulary when
-# checking post-E8a E1 omission resolution and reporting shared validator limits.
+# Active ISO 4217 three-letter alphabetic currency codes (standard international reference).
+ISO_4217_ACTIVE_CODES: frozenset[str] = frozenset(
+    {
+        "AED", "AFN", "ALL", "AMD", "ANG", "AOA", "ARS", "AUD", "AWG", "AZN",
+        "BAM", "BBD", "BDT", "BGN", "BHD", "BIF", "BMD", "BND", "BOB", "BRL",
+        "BSD", "BTN", "BWP", "BYN", "BZD", "CAD", "CDF", "CHF", "CLP", "CNY",
+        "COP", "CRC", "CUP", "CVE", "CZK", "DJF", "DKK", "DOP", "DZD", "EGP",
+        "ERN", "ETB", "EUR", "FJD", "FKP", "GBP", "GEL", "GHS", "GIP", "GMD",
+        "GNF", "GTQ", "GYD", "HKD", "HNL", "HTG", "HUF", "IDR", "ILS", "INR",
+        "IQD", "IRR", "ISK", "JMD", "JOD", "JPY", "KES", "KGS", "KHR", "KMF",
+        "KPW", "KRW", "KWD", "KYD", "KZT", "LAK", "LBP", "LKR", "LRD", "LSL",
+        "LYD", "MAD", "MDL", "MGA", "MKD", "MMK", "MNT", "MOP", "MRU", "MUR",
+        "MVR", "MWK", "MXN", "MYR", "MZN", "NAD", "NGN", "NIO", "NOK", "NPR",
+        "NZD", "OMR", "PAB", "PEN", "PGK", "PHP", "PKR", "PLN", "PYG", "QAR",
+        "RON", "RSD", "RUB", "RWF", "SAR", "SBD", "SCR", "SDG", "SEK", "SGD",
+        "SHP", "SLE", "SOS", "SRD", "SSP", "STN", "SYP", "SZL", "THB", "TJS",
+        "TMT", "TND", "TOP", "TRY", "TTD", "TWD", "TZS", "UAH", "UGX", "USD",
+        "UYU", "UZS", "VED", "VES", "VND", "VUV", "WST", "XAF", "XCD", "XOF",
+        "XPF", "YER", "ZAR", "ZMW", "ZWL",
+    }
+)
+
+# Subset of ISO 4217 codes that collide with common ALL-CAPS English words or
+# abbreviations; recognized ONLY when explicitly in a currency banner or adjacent
+# to a numeric/scale token so ALL-CAPS headings never false-trigger.
+CONTEXTUAL_ISO_4217_CODES: frozenset[str] = frozenset(
+    {
+        "ALL", "ANG", "BAM", "BOB", "BSD", "BTN", "CUP", "CVE", "ERN", "GEL",
+        "GIP", "MAD", "MOP", "NAD", "PEN", "SOS", "STN", "TMT", "TOP", "TRY",
+        "WST",
+    }
+)
+
+UNAMBIGUOUS_ISO_4217_CODES: frozenset[str] = ISO_4217_ACTIVE_CODES - CONTEXTUAL_ISO_4217_CODES
+
+# Policy for ambiguous multi-country currency symbols: always preserve literally
+# and NEVER infer a country-specific ISO code from the symbol alone.
+AMBIGUOUS_SYMBOL_POLICY: dict[str, dict[str, Any]] = {
+    "$": {
+        "literal_output": "$",
+        "compatible_families": frozenset({"USD", "SGD", "HKD", "CAD", "AUD", "NZD", "TWD", "MXN", "ARS", "CLP", "COP", "BBD", "BMD", "BND", "BSD", "BZD", "FJD", "GYD", "JMD", "KYD", "LRD", "NAD", "SBD", "SRD", "TTD", "XCD"}),
+        "policy": "preserve_literal_never_infer_iso",
+    },
+    "¥": {
+        "literal_output": "¥",
+        "compatible_families": frozenset({"JPY", "CNY"}),
+        "policy": "preserve_literal_never_infer_iso",
+    },
+    "£": {
+        "literal_output": "£",
+        "compatible_families": frozenset({"GBP", "EGP", "FKP", "GIP", "LBP", "SHP", "SSP", "SDG", "SYP"}),
+        "policy": "preserve_literal_never_infer_iso",
+    },
+    "Rs.": {
+        "literal_output": "Rs.",
+        "compatible_families": frozenset({"PKR", "INR", "LKR", "NPR", "MUR", "SCR"}),
+        "policy": "preserve_literal_never_infer_iso",
+    },
+    "kr": {
+        "literal_output": "kr",
+        "compatible_families": frozenset({"SEK", "NOK", "DKK", "ISK"}),
+        "policy": "preserve_literal_never_infer_iso",
+    },
+}
+
+# Currencies recognized by frozen E1 (src/finance/types.py). Used solely to detect
+# frozen-E1 vocabulary gaps without modifying shared E1.
 _FROZEN_E1_CURRENCY_TOKENS = frozenset(
     {
-        "$",
-        "US$",
-        "USD",
-        "HK$",
-        "HKD",
-        "PKR",
-        "Rs.",
-        "Rupees",
-        "RWF",
-        "Frw",
-        "KHR",
-        "Riels",
-        "€",
-        "EUR",
-        "£",
-        "GBP",
-        "CNY",
-        "RMB",
-        "¥",
-        "JPY",
+        "$", "US$", "USD", "HK$", "HKD", "PKR", "Rs.", "Rupees", "RWF", "Frw",
+        "KHR", "Riels", "€", "EUR", "£", "GBP", "CNY", "RMB", "¥", "JPY",
     }
 )
 _FROZEN_E1_SCALE_TOKENS = frozenset({"hundred", "thousand", "million", "billion"})
 
-# Prefix symbols attach directly to the numeric token without an intervening space
-# (e.g. "$120", "$(565)", "S$18,420", "US$(565)"); ISO/word codes use a single space
-# (e.g. "USD 120", "PKR 15,000", "EUR 840").
-_SYMBOL_CURRENCIES = frozenset({"$", "US$", "S$", "HK$", "C$", "A$", "€", "£", "¥", "₹"})
+# Prefix symbols attach directly to numeric tokens without a space (e.g. "$120", "€3,450",
+# "S$18,420", "US$(565)"); ISO codes and word/abbreviation tokens use a single space.
+_SYMBOL_CURRENCIES = frozenset(
+    {
+        "$", "US$", "S$", "HK$", "C$", "A$", "NZ$", "NT$",
+        "€", "£", "¥", "₹", "₩", "฿", "₫", "₱", "₦", "₴", "₪", "₺", "₽", "৳", "៛",
+    }
+)
 
-# Ordered most-specific first so S$, US$, HK$ match before bare $.
-# Each tuple: (regex, exact_output_token, compatibility_family)
-_LOCAL_CURRENCY_PATTERNS: tuple[tuple[re.Pattern[str], str, str], ...] = (
+_UNAMBIGUOUS_ISO_ALT = "|".join(sorted(UNAMBIGUOUS_ISO_4217_CODES))
+_CONTEXTUAL_ISO_ALT = "|".join(sorted(CONTEXTUAL_ISO_4217_CODES))
+_ALL_ISO_ALT = "|".join(sorted(ISO_4217_ACTIVE_CODES))
+
+# Ordered most-specific first so qualified symbols (US$, S$, HK$, etc.) and exact
+# ISO 4217 codes match before bare ambiguous symbols ($, ¥, £, Rs., kr).
+# Tuple: (regex, output_token_or_None_for_match, family_or_None_for_match)
+_STATIC_CURRENCY_PATTERNS: tuple[tuple[re.Pattern[str], str | None, str | None], ...] = (
+    # Qualified multi-character symbols
     (re.compile(r"(?<![A-Za-z])US\$", re.IGNORECASE), "US$", "USD"),
     (re.compile(r"(?<![A-Za-z])S\$", re.IGNORECASE), "S$", "SGD"),
     (re.compile(r"(?<![A-Za-z])HK\$", re.IGNORECASE), "HK$", "HKD"),
     (re.compile(r"(?<![A-Za-z])C(?:A)?\$", re.IGNORECASE), "C$", "CAD"),
     (re.compile(r"(?<![A-Za-z])A(?:U)?\$", re.IGNORECASE), "A$", "AUD"),
-    (re.compile(r"\b(?:USD|U\.S\.\s*dollars?|US\s+dollars?)\b", re.IGNORECASE), "USD", "USD"),
-    (re.compile(r"\b(?:SGD|Singapore\s+dollars?)\b", re.IGNORECASE), "SGD", "SGD"),
-    (re.compile(r"\b(?:HKD|Hong\s+Kong\s+dollars?)\b", re.IGNORECASE), "HKD", "HKD"),
-    (re.compile(r"\b(?:CAD|Canadian\s+dollars?)\b", re.IGNORECASE), "CAD", "CAD"),
-    (re.compile(r"\b(?:AUD|Australian\s+dollars?)\b", re.IGNORECASE), "AUD", "AUD"),
-    (re.compile(r"\bPKR\b", re.IGNORECASE), "PKR", "PKR"),
-    (re.compile(r"\bRs\.?(?=\s|\d|$)", re.IGNORECASE), "Rs.", "PKR"),
-    (re.compile(r"\bRupees?\b", re.IGNORECASE), "Rupees", "PKR"),
-    (re.compile(r"\bRWF\b", re.IGNORECASE), "RWF", "RWF"),
-    (re.compile(r"\bFrw\b", re.IGNORECASE), "Frw", "RWF"),
-    (re.compile(r"\bRwandan\s+francs?\b", re.IGNORECASE), "RWF", "RWF"),
-    (re.compile(r"\bKHR\b", re.IGNORECASE), "KHR", "KHR"),
+    (re.compile(r"(?<![A-Za-z])NZ\$", re.IGNORECASE), "NZ$", "NZD"),
+    (re.compile(r"(?<![A-Za-z])NT\$", re.IGNORECASE), "NT$", "TWD"),
+    # Exact uppercase unambiguous ISO 4217 codes (dynamic from ISO_4217_ACTIVE_CODES)
+    (re.compile(rf"(?<![A-Za-z])(?:{_UNAMBIGUOUS_ISO_ALT})(?![A-Za-z])"), None, None),
+    # Contextual ISO 4217 codes ONLY when directly paired with unit banner or number/scale
+    (
+        re.compile(
+            rf"(?<=\bin\s)(?:{_CONTEXTUAL_ISO_ALT})(?![A-Za-z])"
+            rf"|(?<![A-Za-z])(?:{_CONTEXTUAL_ISO_ALT})(?=\s*(?:['’]000|hundreds?|thousands?|millions?|billions?|\(?[\+\-\d]))"
+        ),
+        None,
+        None,
+    ),
+    # Common non-ISO abbreviations & currency names
+    (re.compile(r"\b(?:U\.S\.\s*dollars?|US\s+dollars?)\b", re.IGNORECASE), "USD", "USD"),
+    (re.compile(r"\bSingapore\s+dollars?\b", re.IGNORECASE), "SGD", "SGD"),
+    (re.compile(r"\bHong\s+Kong\s+dollars?\b", re.IGNORECASE), "HKD", "HKD"),
+    (re.compile(r"\bCanadian\s+dollars?\b", re.IGNORECASE), "CAD", "CAD"),
+    (re.compile(r"\bAustralian\s+dollars?\b", re.IGNORECASE), "AUD", "AUD"),
+    (re.compile(r"\bNew\s+Zealand\s+dollars?\b", re.IGNORECASE), "NZD", "NZD"),
+    (re.compile(r"\bSwiss\s+francs?\b", re.IGNORECASE), "CHF", "CHF"),
+    (re.compile(r"\bJapanese\s+yen\b", re.IGNORECASE), "JPY", "JPY"),
+    (re.compile(r"\b(?:Chinese\s+yuan|Renminbi)\b", re.IGNORECASE), "CNY", "CNY"),
+    (re.compile(r"\bRMB\b"), "RMB", "CNY"),
     (re.compile(r"\b(?:Cambodian\s+)?Riels?\b", re.IGNORECASE), "Riels", "KHR"),
+    (re.compile(r"\bRwandan\s+francs?\b", re.IGNORECASE), "RWF", "RWF"),
+    (re.compile(r"\bFrw\b", re.IGNORECASE), "Frw", "RWF"),
+    (re.compile(r"\bPakistani\s+rupees?\b", re.IGNORECASE), "PKR", "PKR"),
+    (re.compile(r"\bIndian\s+rupees?\b", re.IGNORECASE), "INR", "INR"),
+    (re.compile(r"\bEuros?\b", re.IGNORECASE), "EUR", "EUR"),
+    (re.compile(r"\bPounds?\s+sterling\b", re.IGNORECASE), "GBP", "GBP"),
+    (re.compile(r"\bThai\s+baht\b", re.IGNORECASE), "THB", "THB"),
+    (re.compile(r"\bKorean\s+won\b", re.IGNORECASE), "KRW", "KRW"),
+    (re.compile(r"\bMalaysian\s+ringgit\b", re.IGNORECASE), "MYR", "MYR"),
+    (re.compile(r"\bVietnamese\s+dong\b", re.IGNORECASE), "VND", "VND"),
+    (re.compile(r"(?<![A-Za-z])RM(?=\s*[\d'’]|$|\s+(?:hundreds?|thousands?|millions?|billions?))"), "RM", "MYR"),
+    # Unambiguous single-character Unicode symbols
     (re.compile(r"€"), "€", "EUR"),
-    (re.compile(r"\b(?:EUR|Euros?)\b", re.IGNORECASE), "EUR", "EUR"),
-    (re.compile(r"£"), "£", "GBP"),
-    (re.compile(r"\b(?:GBP|Pounds?)\b", re.IGNORECASE), "GBP", "GBP"),
-    (re.compile(r"\bCNY\b", re.IGNORECASE), "CNY", "CNY"),
-    (re.compile(r"\bRMB\b", re.IGNORECASE), "RMB", "CNY"),
-    (re.compile(r"¥"), "¥", "JPY"),
-    (re.compile(r"\bJPY\b", re.IGNORECASE), "JPY", "JPY"),
-    (re.compile(r"\bCHF\b", re.IGNORECASE), "CHF", "CHF"),
     (re.compile(r"₹"), "₹", "INR"),
-    (re.compile(r"\bINR\b", re.IGNORECASE), "INR", "INR"),
-    # Bare '$' MUST preserve literal '$' without inferring USD/SGD/HKD.
-    (re.compile(r"(?<![A-Za-z])\$"), "$", "$"),
+    (re.compile(r"₩"), "₩", "KRW"),
+    (re.compile(r"฿"), "฿", "THB"),
+    (re.compile(r"₫"), "₫", "VND"),
+    (re.compile(r"₱"), "₱", "PHP"),
+    (re.compile(r"₦"), "₦", "NGN"),
+    (re.compile(r"₴"), "₴", "UAH"),
+    (re.compile(r"₪"), "₪", "ILS"),
+    (re.compile(r"₺"), "₺", "TRY"),
+    (re.compile(r"₽"), "₽", "RUB"),
+    (re.compile(r"৳"), "৳", "BDT"),
+    (re.compile(r"៛"), "៛", "KHR"),
+    # Ambiguous multi-country symbols: preserved literally, NEVER mapped to one country ISO code
+    (re.compile(r"\bRs\.?(?=\s|\d|$)", re.IGNORECASE), "Rs.", "AMBIG:Rs."),
+    (re.compile(r"\bRupees?\b", re.IGNORECASE), "Rupees", "AMBIG:Rs."),
+    (re.compile(r"£"), "£", "AMBIG:£"),
+    (re.compile(r"¥"), "¥", "AMBIG:¥"),
+    (re.compile(r"\bkr\.?(?=\s|\d|$)", re.IGNORECASE), "kr", "AMBIG:kr"),
+    (re.compile(r"(?<![A-Za-z])\$"), "$", "AMBIG:$"),
 )
 
 _LOCAL_SCALE_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (
         re.compile(
-            r"(?:(?:US|S|HK|C|A)?\$\s*['’]000\b|(?<!\d)['’]000\b|\bin\s+thousands?\b|\bthousands?\b)",
+            r"(?:(?:US|S|HK|C|A|NZ|NT)?\$\s*['’]000\b|(?<!\d)['’]000\b|\bin\s+thousands?\b|\bthousands?\b)",
             re.IGNORECASE,
         ),
         "thousand",
@@ -121,28 +210,30 @@ _LOCAL_SCALE_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 _COMPACT_SCALE_RE = re.compile(r"(?<![A-Za-z\d.])\d+(?:,\d{3})*(?:\.\d+)?([KMB])\b")
 _COMPACT_SCALE_MAP = {"K": "thousand", "M": "million", "B": "billion"}
 
-# Explicit statement/table governing unit banners (nearby standalone "$50" cannot match).
+_CURRENCY_ATOM_RE = (
+    rf"(?:(?:US|S|HK|CA?|AU?|NZ|NT)?\$|[€£¥₹₩฿₫₱₦₴₪₺₽৳៛]|"
+    rf"(?:{_ALL_ISO_ALT})|RMB|RM|Frw|Rs\.?|Rupees?|Riels?|Euros?|dollars?|kr\.?)"
+)
+
+# Explicit governing statement/table unit banners (nearby narrative "$50" cannot match).
 _UNIT_BANNER_RE = re.compile(
-    r"\(\s*(?:(?:all\s+)?(?:amounts?|figures?|values?|dollars?)?\s*)?"
-    r"(?:(?:US|S|HK|C|A)?\$|USD|SGD|HKD|EUR|GBP|PKR|RWF|KHR|CNY|RMB|JPY|CHF|INR|Rupees?|Rs\.?)?\s*"
-    r"(?:in\s+)?(?:(?:US|S|HK|C|A)?\$|USD|SGD|HKD|EUR|GBP|PKR|RWF|KHR|CNY|RMB|JPY|CHF|INR|Rupees?|Rs\.?)?\s*"
-    r"(?:['’]000|hundreds?|thousands?|millions?|billions?)"
-    r"[^)]*\)"
-    r"|\b(?:all\s+)?(?:amounts?|figures?|values?)\s+(?:are\s+)?(?:expressed\s+|stated\s+)?in\s+"
-    r"(?:(?:US|S|HK|C|A)?\$|USD|SGD|HKD|EUR|GBP|PKR|RWF|KHR|CNY|RMB|JPY|CHF|INR|Rupees?|Rs\.?|dollars?)?"
-    r"\s*(?:['’]000|hundreds?|thousands?|millions?|billions?|USD|SGD|HKD|EUR|GBP|PKR|RWF|KHR|Rupees?)\b"
-    r"|\b(?:(?:US|S|HK|C|A)?\$|USD|SGD|HKD|EUR|GBP|PKR|RWF|KHR|Rupees?)\s+in\s+"
-    r"(?:hundreds?|thousands?|millions?|billions?)\b"
-    r"|\bin\s+(?:(?:US|S|HK|C|A)?\$|USD|SGD|HKD|EUR|GBP|PKR|RWF|KHR|Rupees?)\s*"
-    r"(?:hundreds?|thousands?|millions?|billions?)\b",
+    rf"\(\s*(?:(?:all\s+)?(?:amounts?|figures?|values?|dollars?|currency)?\s*)?"
+    rf"(?:{_CURRENCY_ATOM_RE})?\s*(?:in\s+)?(?:{_CURRENCY_ATOM_RE})?\s*"
+    rf"(?:['’]000|hundreds?|thousands?|millions?|billions?)"
+    rf"[^)]*\)"
+    rf"|\(\s*(?:(?:all\s+)?(?:amounts?|figures?|values?)\s+)?in\s+(?:{_CURRENCY_ATOM_RE})\s*\)"
+    rf"|\b(?:all\s+)?(?:amounts?|figures?|values?)\s+(?:are\s+)?(?:expressed\s+|stated\s+|reported\s+)?in\s+"
+    rf"(?:{_CURRENCY_ATOM_RE}|['’]000|hundreds?|thousands?|millions?|billions?)"
+    rf"|\b(?:{_CURRENCY_ATOM_RE})\s+in\s+(?:hundreds?|thousands?|millions?|billions?)\b"
+    rf"|\bin\s+(?:{_CURRENCY_ATOM_RE})\s+(?:hundreds?|thousands?|millions?|billions?)\b",
     re.IGNORECASE,
 )
 
-# Standalone column currency/scale subheader line (e.g., "S$'000   S$'000", "US$'000  US$'000", "$   $")
+# Standalone column currency/scale subheader token (e.g., "S$'000", "CHF", "EUR '000", "$")
 _STANDALONE_UNIT_HEADER_TOKEN_RE = re.compile(
-    r"^(?:(?:US|S|HK|C|A)?\$\s*['’]000|(?:US|S|HK|C|A)?\$|USD|SGD|HKD|EUR|GBP|PKR|Rs\.?|Rupees?|"
-    r"RWF|Frw|KHR|Riels?|CNY|RMB|JPY|CHF|INR|€|£|¥|₹|['’]000|thousands?|millions?|billions?|"
-    r"in\s+thousands?|in\s+millions?|in\s+billions?|actual|budget|variance|note|notes)$",
+    rf"^(?:(?:US|S|HK|CA?|AU?|NZ|NT)?\$\s*['’]000|(?:{_CURRENCY_ATOM_RE})(?:\s*['’]000)?|"
+    rf"['’]000|thousands?|millions?|billions?|hundreds?|"
+    rf"in\s+thousands?|in\s+millions?|in\s+billions?|actual|budget|variance|note|notes)$",
     re.IGNORECASE,
 )
 
@@ -156,6 +247,12 @@ _EXCEPTION_SHARE_COUNT_RE = re.compile(
 )
 _EXCEPTION_PERCENT_RATIO_RE = re.compile(
     r"\bexcept\b[^)\n]*\b(?:percent(?:age)?s?|ratios?|multiples?|stores?|employees?)\b",
+    re.IGNORECASE,
+)
+_MONETARY_QUESTION_HINT_RE = re.compile(
+    r"\b(?:revenue|revenues|sales|income|profit|loss|eps|assets|liabilities|equity|"
+    r"expenses?|expenditures?|cash|flow|fcf|surplus|deficit|funds?|dividend|"
+    r"capex|capital|amount|price|cost|costs|position|budget|reserves?|earnings)\b",
     re.IGNORECASE,
 )
 
@@ -215,10 +312,6 @@ _DATE_DAY_PHRASE_RE = re.compile(
     re.IGNORECASE,
 )
 _MD_TABLE_SEP_RE = re.compile(r"^\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)+\|?$")
-_SENTENCE_SPLIT_RE = re.compile(
-    r"(?<!\bU\.S)(?<!\bRs)(?<!\bLtd)(?<!\bInc)(?<!\bCorp)(?<!\bCo)(?<!\bNo)(?<!\bSt)"
-    r"(?<!\d)\.(?=\s|$)|;"
-)
 _CONJUNCTION_SPLIT_RE = re.compile(
     r",\s+(?:while|whereas|and|but)\s+|\s+(?:while|whereas|and)\s+",
     re.IGNORECASE,
@@ -234,79 +327,16 @@ _NOISY_OCR_CHAR_RE = re.compile(r"[@#!~?^\\]")
 _OCR_LEET_WORD_RE = re.compile(r"\b[A-Za-z]+[0-9$!@]+[A-Za-z]+\b")
 _LABEL_STOPWORDS = frozenset(
     {
-        "a",
-        "an",
-        "and",
-        "are",
-        "as",
-        "at",
-        "be",
-        "by",
-        "for",
-        "from",
-        "how",
-        "in",
-        "into",
-        "is",
-        "it",
-        "its",
-        "of",
-        "on",
-        "or",
-        "than",
-        "that",
-        "the",
-        "their",
-        "this",
-        "to",
-        "under",
-        "was",
-        "were",
-        "what",
-        "when",
-        "which",
-        "while",
-        "whereas",
-        "with",
-        "amount",
-        "amounts",
-        "fiscal",
-        "year",
-        "ended",
-        "december",
-        "january",
-        "february",
-        "march",
-        "april",
-        "may",
-        "june",
-        "july",
-        "august",
-        "september",
-        "october",
-        "november",
-        "fy",
-        "million",
-        "millions",
-        "thousand",
-        "thousands",
-        "billion",
-        "billions",
-        "hundred",
-        "hundreds",
-        "dollar",
-        "dollars",
-        "usd",
-        "sgd",
-        "hkd",
-        "eur",
-        "gbp",
-        "pkr",
-        "rupee",
-        "rupees",
-        "reported",
-        "stated",
+        "a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "how",
+        "in", "into", "is", "it", "its", "of", "on", "or", "than", "that", "the",
+        "their", "this", "to", "under", "was", "were", "what", "when", "which",
+        "while", "whereas", "with", "amount", "amounts", "fiscal", "year", "ended",
+        "december", "january", "february", "march", "april", "may", "june", "july",
+        "august", "september", "october", "november", "fy", "million", "millions",
+        "thousand", "thousands", "billion", "billions", "hundred", "hundreds",
+        "dollar", "dollars", "rupee", "rupees", "reported", "stated",
     }
+    | {code.casefold() for code in ISO_4217_ACTIVE_CODES}
 )
 
 
@@ -351,11 +381,15 @@ class _EvidenceEntry:
     currencies: tuple[tuple[str, str], ...]  # (literal_token, family)
     scales: tuple[str, ...]  # singular scale labels: thousand, million, billion, hundred
     label_tokens: frozenset[str]
-    quantity_class: str  # monetary | per_share | percent | count_or_unscaled | ratio
+    quantity_class: str  # monetary | per_share | percent | count_or_unscaled | ratio | date_or_code
     evidence_span: str
     evidence_offsets: tuple[int, int]
     header_span: str | None
     header_offsets: tuple[int, int] | None
+    currency_source_span: str | None = None
+    currency_source_offsets: tuple[int, int] | None = None
+    scale_source_span: str | None = None
+    scale_source_offsets: tuple[int, int] | None = None
     header_conflicting: bool = False
     header_noisy_ocr: bool = False
     has_governing_unit_source: bool = False
@@ -363,7 +397,7 @@ class _EvidenceEntry:
 
 @dataclass(frozen=True)
 class FieldDecision:
-    """Audit record for one evaluated numeric claim/field."""
+    """Audit record for one evaluated numeric claim/field with verbatim traceability."""
 
     field_id: str
     numeric_raw: str
@@ -384,6 +418,10 @@ class FieldDecision:
     evidence_offsets: list[int] | None
     header_span: str | None
     header_offsets: list[int] | None
+    currency_source_span: str | None = None
+    currency_source_offsets: list[int] | None = None
+    scale_source_span: str | None = None
+    scale_source_offsets: list[int] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -459,7 +497,6 @@ def parse_and_verify_reader_visible_evidence(
     if len(expected_ids) != len(set(expected_ids)):
         raise PromptIntegrityError(f"Duplicate evidence_ids in evidence_set: {expected_ids}")
 
-    # Validate cited IDs exist in evidence_set before extracting bodies.
     expected_set = set(expected_ids)
     unknown_cited = [cid for cid in cited_ids if cid not in expected_set]
     if unknown_cited:
@@ -467,7 +504,6 @@ def parse_and_verify_reader_visible_evidence(
             f"Unknown cited evidence_id(s) not present in evidence_set: {unknown_cited}"
         )
 
-    # Locate exact sequential markers "\n\nEvidence ID: E{i}\nSource page text:\n".
     marker_spans: list[tuple[str, int, int]] = []
     search_pos = 0
     for eid in expected_ids:
@@ -480,7 +516,6 @@ def parse_and_verify_reader_visible_evidence(
         marker_spans.append((eid, idx, idx + len(marker)))
         search_pos = idx + len(marker)
 
-    # Reject unexpected extra Evidence ID markers before the first expected marker.
     preamble = prompt[: marker_spans[0][1]]
     if re.search(r"\n\nEvidence ID:\s*E\d+\nSource page text:\n", preamble):
         raise PromptIntegrityError("Malformed prompt: unexpected Evidence ID marker in preamble.")
@@ -513,24 +548,28 @@ def parse_and_verify_reader_visible_evidence(
 
 
 # ---------------------------------------------------------------------------
-# 2. Local Currency, Scale, Exception & OCR Helpers (Frozen-E1 Independent)
+# 2. General ISO 4217, Ambiguous Symbol, Scale, Exception & OCR Helpers
 # ---------------------------------------------------------------------------
 
 
 def _extract_local_currencies(text: str) -> list[tuple[str, str]]:
     """Return ordered unique ``(literal_token, family)`` pairs from text.
 
-    Preserves literal ``$`` without inferring USD; recognizes ``S$``/``SGD`` etc.
+    Supports active ISO 4217 codes, generic symbols, and aliases while preserving
+    ambiguous symbols (``$``, ``¥``, ``£``, ``Rs.``, ``kr``) literally.
     """
     if not text:
         return []
     occupied: list[tuple[int, int]] = []
     matches: list[tuple[int, str, str]] = []
-    for pattern, token, family in _LOCAL_CURRENCY_PATTERNS:
+    for pattern, fixed_token, fixed_family in _STATIC_CURRENCY_PATTERNS:
         for m in pattern.finditer(text):
             s, e = m.span()
             if any(not (e <= os or s >= oe) for os, oe in occupied):
                 continue
+            matched_text = m.group(0)
+            token = fixed_token if fixed_token is not None else matched_text
+            family = fixed_family if fixed_family is not None else matched_text
             occupied.append((s, e))
             matches.append((s, token, family))
     matches.sort(key=lambda item: item[0])
@@ -545,27 +584,43 @@ def _extract_local_currencies(text: str) -> list[tuple[str, str]]:
 
 
 def _resolve_unique_currency(pairs: list[tuple[str, str]]) -> tuple[str | None, bool]:
-    """Resolve a list of ``(literal_token, family)`` pairs into ``(token, is_conflict)``.
+    """Resolve ``(literal_token, family)`` pairs into ``(token, is_conflict)``.
 
-    - Bare ``$`` + explicit dollar family (e.g. ``US$``, ``S$``, ``HK$``) in the same
-      governing scope resolves to the explicit token (``US$``, ``S$``, ``HK$``).
-    - Two distinct non-bare families (e.g. ``USD`` vs ``EUR``) -> conflict!
-    - Only bare ``$`` -> preserves literal ``$``!
+    - Ambiguous symbols (``AMBIG:$``, ``AMBIG:¥``, ``AMBIG:£``, ``AMBIG:Rs.``, ``AMBIG:kr``)
+      remain literal when alone and NEVER infer a country ISO code.
+    - When an ambiguous symbol co-occurs with a compatible explicit ISO family in the
+      same governing scope (e.g. ``$`` + ``US$`` or ``¥`` + ``JPY``), resolve to the
+      explicit token.
+    - Any two distinct explicit families (e.g. ``EUR`` + ``CHF``) or incompatible
+      ambiguous symbols (e.g. ``$`` + ``£``) return ``(None, True)``.
     """
     if not pairs:
         return None, False
-    non_bare = [(tok, fam) for tok, fam in pairs if fam != "$"]
-    if non_bare:
-        families = list(dict.fromkeys(fam for _, fam in non_bare))
-        if len(families) > 1:
+
+    explicit = [(tok, fam) for tok, fam in pairs if not fam.startswith("AMBIG:")]
+    ambig = [(tok, fam) for tok, fam in pairs if fam.startswith("AMBIG:")]
+
+    if explicit:
+        explicit_families = list(dict.fromkeys(fam for _, fam in explicit))
+        if len(explicit_families) > 1:
             return None, True
-        # Prefer explicit symbol (US$, S$, HK$) if present alongside ISO code in same family,
-        # otherwise first seen token.
-        for tok, _ in non_bare:
+        target_family = explicit_families[0]
+        # Verify every co-occurring ambiguous symbol is compatible with target_family.
+        for _, afam in ambig:
+            sym_key = afam.removeprefix("AMBIG:")
+            policy = AMBIGUOUS_SYMBOL_POLICY.get(sym_key)
+            if policy is None or target_family not in policy["compatible_families"]:
+                return None, True
+        for tok, _ in explicit:
             if tok in _SYMBOL_CURRENCIES:
                 return tok, False
-        return non_bare[0][0], False
-    return "$", False
+        return explicit[0][0], False
+
+    # Only ambiguous symbols present: must belong to a single ambiguous symbol group.
+    ambig_groups = list(dict.fromkeys(fam for _, fam in ambig))
+    if len(ambig_groups) > 1:
+        return None, True
+    return ambig[0][0], False
 
 
 def _extract_local_scales(text: str) -> list[str]:
@@ -605,9 +660,8 @@ def _is_noisy_ocr_line(text: str) -> bool:
         return True
     if _OCR_LEET_WORD_RE.search(stripped):
         return True
-    # Conflicting slash-separated currencies like "US$/EUR" or "S$/US$"
     if re.search(
-        r"(?:US\$|S\$|HK\$|\$|USD|SGD|EUR|GBP|PKR)\s*/\s*(?:US\$|S\$|HK\$|\$|USD|SGD|EUR|GBP|PKR)",
+        rf"(?:{_CURRENCY_ATOM_RE})\s*/\s*(?:{_CURRENCY_ATOM_RE})",
         stripped,
         re.IGNORECASE,
     ):
@@ -620,9 +674,7 @@ def _is_governing_unit_header(line: str) -> bool:
     stripped = line.strip()
     if not stripped:
         return False
-    # Explicit statement/table banner phrasing
     if _UNIT_BANNER_RE.search(stripped):
-        # Allow "Table 1 (in USD millions)" / "Schedule 2 (...)" while rejecting data rows.
         cleaned_for_nums = re.sub(
             r"\b(?:table|schedule|exhibit|note|appendix)\s+\d+[A-Za-z]?\b",
             "",
@@ -636,7 +688,6 @@ def _is_governing_unit_header(line: str) -> bool:
         ]
         if not non_year:
             return True
-    # Standalone currency/scale subheader row (e.g., "S$'000   S$'000" or "$   $")
     tokens = [tok for tok in re.split(r"\s{2,}|\t|\|", stripped) if tok.strip()]
     if tokens and all(_STANDALONE_UNIT_HEADER_TOKEN_RE.match(t.strip()) for t in tokens):
         has_cur = bool(_extract_local_currencies(stripped))
@@ -672,7 +723,6 @@ def _split_md_cells_with_offsets(
     cells: list[tuple[str, int, int]] = []
     pos = 0
     length = len(line)
-    # Skip leading whitespace and leading pipe
     while pos < length and line[pos].isspace():
         pos += 1
     if pos < length and line[pos] == "|":
@@ -699,8 +749,14 @@ def _split_md_cells_with_offsets(
     return cells
 
 
+def _trimmed_line_bounds(raw_line: str, line_start: int) -> tuple[str, tuple[int, int]]:
+    lead_ws = len(raw_line) - len(raw_line.lstrip())
+    stripped = raw_line.strip()
+    return stripped, (line_start + lead_ws, line_start + lead_ws + len(stripped))
+
+
 # ---------------------------------------------------------------------------
-# 3. Evidence Table & Governing Header Extractor (Exact Offsets)
+# 3. Evidence Table & Governing Header Extractor (Exact Verbatim Offsets)
 # ---------------------------------------------------------------------------
 
 
@@ -738,20 +794,15 @@ def _extract_evidence_entries(page: VerifiedEvidencePage) -> list[_EvidenceEntry
     idx = 0
     while idx < len(line_records):
         l_start, l_end, raw_line = line_records[idx]
-        stripped = raw_line.strip()
+        stripped, stripped_off = _trimmed_line_bounds(raw_line, l_start)
 
         if not stripped:
-            # Blank line resets column alignment and non-statement banners so
-            # separate tables on the same page do not leak into each other.
             col_periods = ()
             col_currencies = []
             col_scales = []
             col_header_span = None
             col_header_offsets = None
             col_header_noisy = False
-            # Peek next non-blank line: clear active banner only when the next block
-            # starts a new non-period, non-unit section heading (do not wipe a top-of-table
-            # statement banner separated by one blank line from its period/unit column header).
             nxt = idx + 1
             while nxt < len(line_records) and not line_records[nxt][2].strip():
                 nxt += 1
@@ -780,7 +831,6 @@ def _extract_evidence_entries(page: VerifiedEvidencePage) -> list[_EvidenceEntry
             and idx + 1 < len(line_records)
             and _MD_TABLE_SEP_RE.match(line_records[idx + 1][2].strip())
         ):
-            # Inspect contiguous non-blank, non-pipe, non-numeric title/banner lines immediately above.
             tbl_banner_cur: list[tuple[str, str]] = []
             tbl_banner_scl: list[str] = []
             tbl_banner_lines: list[tuple[int, int, str]] = []
@@ -789,8 +839,8 @@ def _extract_evidence_entries(page: VerifiedEvidencePage) -> list[_EvidenceEntry
             tbl_exc_pr = False
             tbl_noisy = False
             for back in range(idx - 1, max(-1, idx - 5), -1):
-                b_s, b_e, b_txt = line_records[back]
-                b_strip = b_txt.strip()
+                b_s, _b_e, b_txt = line_records[back]
+                b_strip, (bs_off, be_off) = _trimmed_line_bounds(b_txt, b_s)
                 if not b_strip or "|" in b_strip:
                     break
                 b_nums = [
@@ -799,7 +849,7 @@ def _extract_evidence_entries(page: VerifiedEvidencePage) -> list[_EvidenceEntry
                 if b_nums:
                     break
                 if _is_governing_unit_header(b_strip):
-                    tbl_banner_lines.append((b_s, b_e, b_strip))
+                    tbl_banner_lines.append((bs_off, be_off, b_strip))
                     tbl_banner_cur.extend(_extract_local_currencies(b_strip))
                     tbl_banner_scl.extend(_extract_local_scales(b_strip))
                     tbl_exc_ps = tbl_exc_ps or bool(_EXCEPTION_PER_SHARE_RE.search(b_strip))
@@ -808,10 +858,12 @@ def _extract_evidence_entries(page: VerifiedEvidencePage) -> list[_EvidenceEntry
                     if page.route_hint == "image" and _is_noisy_ocr_line(b_strip):
                         tbl_noisy = True
             tbl_banner_lines.reverse()
-            tbl_hdr_span = " | ".join(t for _, _, t in tbl_banner_lines) if tbl_banner_lines else None
-            tbl_hdr_offsets = (
-                (tbl_banner_lines[0][0], tbl_banner_lines[-1][1]) if tbl_banner_lines else None
-            )
+            if tbl_banner_lines:
+                tbl_hdr_offsets: tuple[int, int] | None = (tbl_banner_lines[0][0], tbl_banner_lines[-1][1])
+                tbl_hdr_span: str | None = page.body[tbl_hdr_offsets[0] : tbl_hdr_offsets[1]]
+            else:
+                tbl_hdr_offsets = None
+                tbl_hdr_span = None
             _, tbl_cur_conflict = _resolve_unique_currency(tbl_banner_cur)
             tbl_scl_uniq = list(dict.fromkeys(tbl_banner_scl))
             tbl_conflict = tbl_cur_conflict or len(tbl_scl_uniq) > 1
@@ -823,12 +875,13 @@ def _extract_evidence_entries(page: VerifiedEvidencePage) -> list[_EvidenceEntry
 
             idx += 2
             while idx < len(line_records):
-                r_s, r_e, r_line = line_records[idx]
+                r_s, _r_e, r_line = line_records[idx]
                 r_strip = r_line.strip()
                 if not r_strip or "|" not in r_strip:
                     break
                 row_cells = _split_md_cells_with_offsets(r_line, r_s)
                 row_label = row_cells[0][0] if row_cells else ""
+                row_label_off = (row_cells[0][1], row_cells[0][2]) if row_cells else None
                 row_label_tokens = _extract_label_tokens(row_label)
                 row_periods = tuple(_non_range_periods(extract_periods(row_label)))
                 row_curs = tuple(_extract_local_currencies(row_label))
@@ -837,7 +890,6 @@ def _extract_evidence_entries(page: VerifiedEvidencePage) -> list[_EvidenceEntry
 
                 for c_idx, (cell_text, cell_s, cell_e) in enumerate(row_cells):
                     if c_idx == 0 and len(row_cells) > 1:
-                        # Row label column; skip numbers embedded in label unless only column.
                         continue
                     masked = _mask_date_days(cell_text)
                     mentions = [m for m in extract_numeric_mentions(masked) if not m["is_year_like"]]
@@ -858,49 +910,60 @@ def _extract_evidence_entries(page: VerifiedEvidencePage) -> list[_EvidenceEntry
                     if eff_qclass == "monetary":
                         eff_qclass = _classify_row_or_context(f"{row_label} {col_hdr_text} {cell_text}")
 
-                    # Priority: cell > column header > row label > table banner
-                    eff_curs = cell_curs or c_cur or row_curs or tuple(tbl_banner_cur)
-                    # Respect table exception clauses (e.g. "except per share amounts")
+                    # Priority with verbatim source span tracking: cell > col header > row label > table banner
+                    if cell_curs:
+                        eff_curs, cur_span, cur_off = cell_curs, cell_text, (cell_s, cell_e)
+                    elif c_cur:
+                        eff_curs, cur_span, cur_off = c_cur, col_hdr_text, col_hdr_off
+                    elif row_curs:
+                        eff_curs, cur_span, cur_off = row_curs, row_label, row_label_off
+                    elif tbl_banner_cur:
+                        eff_curs, cur_span, cur_off = tuple(tbl_banner_cur), tbl_hdr_span, tbl_hdr_offsets
+                    else:
+                        eff_curs, cur_span, cur_off = (), None, None
+
                     if eff_qclass == "per_share" or (tbl_exc_ps and _PER_SHARE_CONTEXT_RE.search(row_label)):
                         eff_qclass = "per_share"
-                        eff_scls = cell_scls or c_scl or row_scls
-                    elif eff_qclass in ("percent", "count_or_unscaled", "ratio") or (
-                        tbl_exc_sc and _COUNT_LABEL_RE.search(row_label)
-                    ) or (tbl_exc_pr and (_PERCENT_OR_BPS_RE.search(row_label) or _RATIO_OR_MULTIPLE_RE.search(row_label))):
-                        eff_scls = ()
-                        eff_curs = ()
+                        if cell_scls:
+                            eff_scls, scl_span, scl_off = cell_scls, cell_text, (cell_s, cell_e)
+                        elif c_scl:
+                            eff_scls, scl_span, scl_off = c_scl, col_hdr_text, col_hdr_off
+                        elif row_scls:
+                            eff_scls, scl_span, scl_off = row_scls, row_label, row_label_off
+                        else:
+                            eff_scls, scl_span, scl_off = (), None, None
+                    elif (
+                        eff_qclass in ("percent", "count_or_unscaled", "ratio")
+                        or (tbl_exc_sc and _COUNT_LABEL_RE.search(row_label))
+                        or (tbl_exc_pr and (_PERCENT_OR_BPS_RE.search(row_label) or _RATIO_OR_MULTIPLE_RE.search(row_label)))
+                    ):
+                        eff_curs, cur_span, cur_off = (), None, None
+                        eff_scls, scl_span, scl_off = (), None, None
                     else:
-                        eff_scls = cell_scls or c_scl or row_scls or tuple(tbl_banner_scl)
+                        if cell_scls:
+                            eff_scls, scl_span, scl_off = cell_scls, cell_text, (cell_s, cell_e)
+                        elif c_scl:
+                            eff_scls, scl_span, scl_off = c_scl, col_hdr_text, col_hdr_off
+                        elif row_scls:
+                            eff_scls, scl_span, scl_off = row_scls, row_label, row_label_off
+                        elif tbl_banner_scl:
+                            eff_scls, scl_span, scl_off = tuple(tbl_banner_scl), tbl_hdr_span, tbl_hdr_offsets
+                        else:
+                            eff_scls, scl_span, scl_off = (), None, None
 
-                    # Determine governing header provenance
-                    if c_cur or c_scl:
-                        gov_span = col_hdr_text
-                        gov_off = col_hdr_off
-                        gov_conflict = False
-                    elif row_curs or row_scls:
-                        gov_span = row_label
-                        gov_off = (row_cells[0][1], row_cells[0][2])
-                        gov_conflict = False
-                    elif tbl_hdr_span:
-                        gov_span = tbl_hdr_span
-                        gov_off = tbl_hdr_offsets
-                        gov_conflict = tbl_conflict
-                    elif cell_curs or cell_scls:
-                        gov_span = cell_text
-                        gov_off = (cell_s, cell_e)
-                        gov_conflict = False
-                    else:
-                        gov_span = None
-                        gov_off = None
-                        gov_conflict = False
-
-                    has_gov = bool(cell_curs or cell_scls or c_cur or c_scl or row_curs or row_scls or tbl_hdr_span)
+                    gov_span = cur_span or scl_span
+                    gov_off = cur_off or scl_off
+                    gov_conflict = tbl_conflict and (cur_off == tbl_hdr_offsets or scl_off == tbl_hdr_offsets)
+                    has_gov = bool(eff_curs or eff_scls)
                     line_noisy = tbl_noisy or (
                         page.route_hint == "image"
                         and (_is_noisy_ocr_line(r_strip) or _is_noisy_ocr_line(col_hdr_text))
                     )
                     for m in mentions:
                         qclass_m = "percent" if m["is_percent"] else eff_qclass
+                        raw_sl = cell_text[m["start"] : m["end"]]
+                        lws = len(raw_sl) - len(raw_sl.lstrip())
+                        tws = len(raw_sl) - len(raw_sl.rstrip())
                         entries.append(
                             _EvidenceEntry(
                                 evidence_id=page.evidence_id,
@@ -915,9 +978,13 @@ def _extract_evidence_entries(page: VerifiedEvidencePage) -> list[_EvidenceEntry
                                 label_tokens=row_label_tokens | _extract_label_tokens(col_hdr_text),
                                 quantity_class=qclass_m,
                                 evidence_span=f"{row_label} | {col_hdr_text} | {cell_text}",
-                                evidence_offsets=(cell_s + m["start"], cell_s + m["end"]),
+                                evidence_offsets=(cell_s + m["start"] + lws, cell_s + m["end"] - tws),
                                 header_span=gov_span,
                                 header_offsets=gov_off,
+                                currency_source_span=cur_span if qclass_m in ("monetary", "per_share") else None,
+                                currency_source_offsets=cur_off if qclass_m in ("monetary", "per_share") else None,
+                                scale_source_span=scl_span if qclass_m == "monetary" else None,
+                                scale_source_offsets=scl_off if qclass_m == "monetary" else None,
                                 header_conflicting=gov_conflict,
                                 header_noisy_ocr=line_noisy,
                                 has_governing_unit_source=has_gov,
@@ -936,9 +1003,7 @@ def _extract_evidence_entries(page: VerifiedEvidencePage) -> list[_EvidenceEntry
         line_noisy = page.route_hint == "image" and _is_noisy_ocr_line(stripped)
 
         if not line_mentions:
-            # Header-only / title / banner line
             if _is_governing_unit_header(stripped):
-                # Check if standalone per-column currency/scale row directly below col_periods
                 parts = [p.strip() for p in re.split(r"\s{2,}|\t", stripped) if p.strip()]
                 if (
                     col_periods
@@ -948,25 +1013,24 @@ def _extract_evidence_entries(page: VerifiedEvidencePage) -> list[_EvidenceEntry
                     col_currencies = [tuple(_extract_local_currencies(p)) for p in parts]
                     col_scales = [tuple(_extract_local_scales(p)) for p in parts]
                     col_header_span = stripped
-                    col_header_offsets = (l_start, l_end)
+                    col_header_offsets = stripped_off
                     col_header_noisy = line_noisy
                 else:
                     _, cur_conf = _resolve_unique_currency(list(line_curs))
                     banner_currencies = line_curs
                     banner_scales = line_scls
                     banner_span = stripped
-                    banner_offsets = (l_start, l_end)
+                    banner_offsets = stripped_off
                     banner_conflicting = cur_conf or len(line_scls) > 1
                     banner_noisy = line_noisy
                     banner_exc_per_share = bool(_EXCEPTION_PER_SHARE_RE.search(stripped))
                     banner_exc_share_count = bool(_EXCEPTION_SHARE_COUNT_RE.search(stripped))
                     banner_exc_pct_ratio = bool(_EXCEPTION_PERCENT_RATIO_RE.search(stripped))
             elif line_noisy and (line_curs or line_scls):
-                # Noisy OCR line that attempted to be a unit header — mark banner noisy/conflicting
                 banner_currencies = line_curs
                 banner_scales = line_scls
                 banner_span = stripped
-                banner_offsets = (l_start, l_end)
+                banner_offsets = stripped_off
                 banner_conflicting = True
                 banner_noisy = True
 
@@ -976,10 +1040,9 @@ def _extract_evidence_entries(page: VerifiedEvidencePage) -> list[_EvidenceEntry
                     col_currencies = []
                     col_scales = []
                     col_header_span = stripped
-                    col_header_offsets = (l_start, l_end)
+                    col_header_offsets = stripped_off
                     col_header_noisy = line_noisy
                 else:
-                    # Single period title line (e.g., "Year Ended December 31, 2024")
                     col_periods = line_periods
             idx += 1
             continue
@@ -997,23 +1060,51 @@ def _extract_evidence_entries(page: VerifiedEvidencePage) -> list[_EvidenceEntry
             for c_idx, (c_per, m) in enumerate(zip(col_periods, line_non_pct, strict=True)):
                 c_cur = col_currencies[c_idx] if c_idx < len(col_currencies) else ()
                 c_scl = col_scales[c_idx] if c_idx < len(col_scales) else ()
-                cell_win = stripped[max(0, m["start"] - 4) : min(len(stripped), m["end"] + 10)]
+                win_s = max(0, m["start"] - 4)
+                win_e = min(len(stripped), m["end"] + 10)
+                cell_win = stripped[win_s:win_e]
+                cell_win_off = (l_start + lead_ws + win_s, l_start + lead_ws + win_e)
                 m_curs = tuple(_extract_local_currencies(cell_win))
                 m_scls = tuple(_extract_local_scales(cell_win))
-                eff_curs = m_curs or c_cur or banner_currencies
+
+                if m_curs:
+                    eff_curs, cur_span, cur_off = m_curs, cell_win, cell_win_off
+                elif c_cur:
+                    eff_curs, cur_span, cur_off = c_cur, col_header_span, col_header_offsets
+                elif banner_currencies:
+                    eff_curs, cur_span, cur_off = banner_currencies, banner_span, banner_offsets
+                else:
+                    eff_curs, cur_span, cur_off = (), None, None
+
                 if row_qclass == "per_share" or (
                     banner_exc_per_share and _PER_SHARE_CONTEXT_RE.search(stripped)
                 ):
                     row_qclass = "per_share"
-                    eff_scls = m_scls or c_scl
+                    if m_scls:
+                        eff_scls, scl_span, scl_off = m_scls, cell_win, cell_win_off
+                    elif c_scl:
+                        eff_scls, scl_span, scl_off = c_scl, col_header_span, col_header_offsets
+                    else:
+                        eff_scls, scl_span, scl_off = (), None, None
                 elif row_qclass in ("percent", "count_or_unscaled", "ratio"):
-                    eff_curs = ()
-                    eff_scls = ()
+                    eff_curs, cur_span, cur_off = (), None, None
+                    eff_scls, scl_span, scl_off = (), None, None
                 else:
-                    eff_scls = m_scls or c_scl or banner_scales
-                gov_span = col_header_span if (c_cur or c_scl) else (banner_span or (stripped if (m_curs or m_scls) else None))
-                gov_off = col_header_offsets if (c_cur or c_scl) else (banner_offsets or ((l_start, l_end) if (m_curs or m_scls) else None))
-                has_gov = bool(m_curs or m_scls or c_cur or c_scl or banner_span)
+                    if m_scls:
+                        eff_scls, scl_span, scl_off = m_scls, cell_win, cell_win_off
+                    elif c_scl:
+                        eff_scls, scl_span, scl_off = c_scl, col_header_span, col_header_offsets
+                    elif banner_scales:
+                        eff_scls, scl_span, scl_off = banner_scales, banner_span, banner_offsets
+                    else:
+                        eff_scls, scl_span, scl_off = (), None, None
+
+                gov_span = cur_span or scl_span
+                gov_off = cur_off or scl_off
+                has_gov = bool(eff_curs or eff_scls)
+                raw_sl = stripped[m["start"] : m["end"]]
+                lws = len(raw_sl) - len(raw_sl.lstrip())
+                tws = len(raw_sl) - len(raw_sl.rstrip())
                 entries.append(
                     _EvidenceEntry(
                         evidence_id=page.evidence_id,
@@ -1028,10 +1119,17 @@ def _extract_evidence_entries(page: VerifiedEvidencePage) -> list[_EvidenceEntry
                         label_tokens=row_labels,
                         quantity_class=row_qclass,
                         evidence_span=stripped,
-                        evidence_offsets=(l_start + lead_ws + m["start"], l_start + lead_ws + m["end"]),
+                        evidence_offsets=(
+                            l_start + lead_ws + m["start"] + lws,
+                            l_start + lead_ws + m["end"] - tws,
+                        ),
                         header_span=gov_span,
                         header_offsets=gov_off,
-                        header_conflicting=banner_conflicting and not (c_cur or c_scl),
+                        currency_source_span=cur_span if row_qclass in ("monetary", "per_share") else None,
+                        currency_source_offsets=cur_off if row_qclass in ("monetary", "per_share") else None,
+                        scale_source_span=scl_span if row_qclass == "monetary" else None,
+                        scale_source_offsets=scl_off if row_qclass == "monetary" else None,
+                        header_conflicting=banner_conflicting and (cur_off == banner_offsets or scl_off == banner_offsets),
                         header_noisy_ocr=line_noisy or col_header_noisy or banner_noisy,
                         has_governing_unit_source=has_gov,
                     )
@@ -1049,31 +1147,55 @@ def _extract_evidence_entries(page: VerifiedEvidencePage) -> list[_EvidenceEntry
             qclass_m = "percent" if m["is_percent"] else _classify_row_or_context(
                 stripped, after_text=after_m, before_text=before_m
             )
-            # Check leading-zero identifier (e.g. stock code 06160)
             raw_digits = m["raw"].lstrip("($+-").rstrip(")")
             if raw_digits.startswith("0") and len(raw_digits) > 1 and "." not in raw_digits:
                 qclass_m = "date_or_code"
 
-            # Cell/mention-local currency/scale right beside this value
-            local_win = stripped[max(0, m["start"] - 10) : min(len(stripped), m["end"] + 16)]
+            win_s = max(0, m["start"] - 10)
+            win_e = min(len(stripped), m["end"] + 16)
+            local_win = stripped[win_s:win_e]
+            local_win_off = (l_start + lead_ws + win_s, l_start + lead_ws + win_e)
             local_curs = tuple(_extract_local_currencies(local_win))
             local_scls = tuple(_extract_local_scales(local_win))
 
-            eff_curs = local_curs or line_curs or banner_currencies
+            if local_curs:
+                eff_curs, cur_span, cur_off = local_curs, local_win, local_win_off
+            elif line_curs:
+                eff_curs, cur_span, cur_off = line_curs, stripped, stripped_off
+            elif banner_currencies:
+                eff_curs, cur_span, cur_off = banner_currencies, banner_span, banner_offsets
+            else:
+                eff_curs, cur_span, cur_off = (), None, None
+
             if qclass_m == "per_share" or (
                 banner_exc_per_share and _PER_SHARE_CONTEXT_RE.search(stripped)
             ):
                 qclass_m = "per_share"
-                eff_scls = local_scls or line_scls
+                if local_scls:
+                    eff_scls, scl_span, scl_off = local_scls, local_win, local_win_off
+                elif line_scls:
+                    eff_scls, scl_span, scl_off = line_scls, stripped, stripped_off
+                else:
+                    eff_scls, scl_span, scl_off = (), None, None
             elif qclass_m in ("percent", "count_or_unscaled", "ratio", "date_or_code"):
-                eff_curs = ()
-                eff_scls = ()
+                eff_curs, cur_span, cur_off = (), None, None
+                eff_scls, scl_span, scl_off = (), None, None
             else:
-                eff_scls = local_scls or line_scls or banner_scales
+                if local_scls:
+                    eff_scls, scl_span, scl_off = local_scls, local_win, local_win_off
+                elif line_scls:
+                    eff_scls, scl_span, scl_off = line_scls, stripped, stripped_off
+                elif banner_scales:
+                    eff_scls, scl_span, scl_off = banner_scales, banner_span, banner_offsets
+                else:
+                    eff_scls, scl_span, scl_off = (), None, None
 
             has_gov = bool(local_curs or local_scls or banner_span)
-            gov_span = banner_span if banner_span else (stripped if (local_curs or local_scls) else None)
-            gov_off = banner_offsets if banner_span else ((l_start, l_end) if (local_curs or local_scls) else None)
+            gov_span = cur_span or scl_span
+            gov_off = cur_off or scl_off
+            raw_sl = stripped[m["start"] : m["end"]]
+            lws = len(raw_sl) - len(raw_sl.lstrip())
+            tws = len(raw_sl) - len(raw_sl.rstrip())
             entries.append(
                 _EvidenceEntry(
                     evidence_id=page.evidence_id,
@@ -1088,10 +1210,17 @@ def _extract_evidence_entries(page: VerifiedEvidencePage) -> list[_EvidenceEntry
                     label_tokens=row_labels,
                     quantity_class=qclass_m,
                     evidence_span=stripped,
-                    evidence_offsets=(l_start + lead_ws + m["start"], l_start + lead_ws + m["end"]),
+                    evidence_offsets=(
+                        l_start + lead_ws + m["start"] + lws,
+                        l_start + lead_ws + m["end"] - tws,
+                    ),
                     header_span=gov_span,
                     header_offsets=gov_off,
-                    header_conflicting=banner_conflicting and not (local_curs or local_scls),
+                    currency_source_span=cur_span if qclass_m in ("monetary", "per_share") else None,
+                    currency_source_offsets=cur_off if qclass_m in ("monetary", "per_share") else None,
+                    scale_source_span=scl_span if qclass_m == "monetary" else None,
+                    scale_source_offsets=scl_off if qclass_m == "monetary" else None,
+                    header_conflicting=banner_conflicting and (cur_off == banner_offsets or scl_off == banner_offsets),
                     header_noisy_ocr=line_noisy or banner_noisy,
                     has_governing_unit_source=has_gov,
                 )
@@ -1114,8 +1243,8 @@ class _AnswerField:
     abs_decimal: Decimal
     is_negative: bool
     has_parentheses: bool
-    start: int  # absolute start in answer
-    end: int  # absolute end in answer
+    start: int
+    end: int
     span_text: str
     periods: tuple[str, ...]
     label_tokens: frozenset[str]
@@ -1129,10 +1258,12 @@ class _AnswerField:
 def _split_answer_spans_with_offsets(answer: str) -> list[tuple[int, int, str]]:
     """Split answer into clause/conjunction spans preserving exact character offsets."""
     spans: list[tuple[int, int, str]] = []
-    # First split by lines / sentences
     sent_bounds: list[tuple[int, int]] = []
     pos = 0
-    for m in re.finditer(r"\n|(?<!\bU\.S)(?<!\bRs)(?<!\bLtd)(?<!\bInc)(?<!\bCorp)(?<!\bCo)(?<!\bNo)(?<!\bSt)(?<!\d)\.(?=\s|$)|;", answer):
+    for m in re.finditer(
+        r"\n|(?<!\bU\.S)(?<!\bRs)(?<!\bLtd)(?<!\bInc)(?<!\bCorp)(?<!\bCo)(?<!\bNo)(?<!\bSt)(?<!\d)\.(?=\s|$)|;",
+        answer,
+    ):
         sent_bounds.append((pos, m.start()))
         pos = m.end()
     sent_bounds.append((pos, len(answer)))
@@ -1141,7 +1272,6 @@ def _split_answer_spans_with_offsets(answer: str) -> list[tuple[int, int, str]]:
         seg = answer[s_start:s_end]
         if not seg.strip():
             continue
-        # Further split by conjunctions when multiple numeric mentions exist
         masked = _mask_date_days(seg)
         nums = [m for m in extract_numeric_mentions(masked) if not m["is_year_like"] and not m["is_percent"]]
         if len(nums) >= 2:
@@ -1151,7 +1281,6 @@ def _split_answer_spans_with_offsets(answer: str) -> list[tuple[int, int, str]]:
                 parts.append((s_start + sub_pos, s_start + cm.start()))
                 sub_pos = cm.end()
             parts.append((s_start + sub_pos, s_end))
-            # Only accept split if at least 2 sub-parts contain numeric mentions
             num_parts = sum(
                 1
                 for ps, pe in parts
@@ -1177,6 +1306,7 @@ def _extract_answer_fields(answer: str, question: str) -> list[_AnswerField]:
         fallback_periods = (q_periods[0],)
 
     date_spans = [m.span() for m in _DATE_DAY_PHRASE_RE.finditer(answer)]
+    period_spans = [m.span() for m in _PERIOD_OCCURRENCE_RE.finditer(answer)]
     fields: list[_AnswerField] = []
     f_counter = 0
 
@@ -1186,19 +1316,16 @@ def _extract_answer_fields(answer: str, question: str) -> list[_AnswerField]:
         for m in mentions:
             if m["is_year_like"]:
                 continue
-            # Trim leading/trailing whitespace captured by types.py's \s* after optional currency.
             raw_slice = sp_text[m["start"] : m["end"]]
             lead_ws = len(raw_slice) - len(raw_slice.lstrip())
             trail_ws = len(raw_slice) - len(raw_slice.rstrip())
             abs_s = sp_start + m["start"] + lead_ws
             abs_e = sp_start + m["end"] - trail_ws
-            # Skip numbers inside calendar date phrases (e.g. "December 31, 2024")
             if any(ds <= abs_s and abs_e <= de for ds, de in date_spans):
                 continue
+            if any(ps <= abs_s and abs_e <= pe for ps, pe in period_spans):
+                continue
 
-            # Bound context to this conjunction-split span AND stop at list-item commas (", ")
-            # so adjacent comma-separated metrics (e.g. "revenue of 8,900, operating margin of 14.2%")
-            # do not cross-contaminate quantity classification.
             raw_before = answer[max(sp_start, abs_s - 48) : abs_s]
             raw_after = answer[abs_e : min(sp_end, abs_e + 36)]
             before_text = raw_before.rsplit(", ", 1)[-1]
@@ -1206,7 +1333,6 @@ def _extract_answer_fields(answer: str, question: str) -> list[_AnswerField]:
             local_before = answer[max(sp_start, abs_s - 12) : abs_s]
             local_after = answer[abs_e : min(sp_end, abs_e + 16)]
 
-            # Check leading-zero stock/identifier code
             raw_digits = m["raw"].lstrip("($+-").rstrip(")")
             if m["is_percent"]:
                 qclass = "percent"
@@ -1221,10 +1347,8 @@ def _extract_answer_fields(answer: str, question: str) -> list[_AnswerField]:
                     before_text=before_text,
                 )
 
-            # Local currency/scale immediately attached to this mention (including S$, SGD, $)
             immediate_cur = _extract_local_currencies(local_before + m["raw"] + local_after[:6])
             immediate_scl = _extract_local_scales(m["raw"] + local_after)
-            # Also check span-level currency/scale if only one numeric mention is in this span
             non_yr_in_span = [
                 x for x in mentions if not x["is_year_like"] and not x["is_percent"]
             ]
@@ -1234,7 +1358,6 @@ def _extract_answer_fields(answer: str, question: str) -> list[_AnswerField]:
             eff_cur = tuple(immediate_cur or span_cur)
             eff_scl = tuple(immediate_scl or span_scl)
 
-            # Period binding for this mention: prefer closest period in same span
             mention_periods = sp_periods or fallback_periods
             if len(mention_periods) > 1:
                 p_matches = [
@@ -1276,12 +1399,7 @@ def _format_inline_amount(
     add_currency: str | None,
     add_scale: str | None,
 ) -> str:
-    """Format inline currency/scale beside ``raw_token`` preserving exact literal & sign.
-
-    Crucially places prefix currency before ``-`` or ``(`` (e.g. ``$-120``, ``US$(565)``)
-    so the original numeric literal is untouched and both frozen E1 and E6 parse the
-    negative sign cleanly.
-    """
+    """Format inline currency/scale beside ``raw_token`` preserving exact literal & sign."""
     result = raw_token
     if add_currency:
         if add_currency in _SYMBOL_CURRENCIES:
@@ -1298,6 +1416,50 @@ def _numeric_signature(text: str) -> list[tuple[Decimal, bool, bool, bool]]:
         (m["decimal"], m["is_negative"], m["is_percent"], m["is_year_like"])
         for m in extract_numeric_mentions(_mask_date_days(text))
     ]
+
+
+def _verify_unit_traceability(
+    decisions: list[FieldDecision],
+    verified_pages: dict[str, VerifiedEvidencePage],
+) -> list[str]:
+    """Verify every applied currency and scale maps to a verbatim slice in its cited page."""
+    errors: list[str] = []
+    for d in decisions:
+        if d.decision != "applied":
+            continue
+        if not d.evidence_id or d.evidence_id not in verified_pages:
+            errors.append(f"traceability_invariant_failed:missing_page:{d.field_id}")
+            continue
+        body = verified_pages[d.evidence_id].body
+        if not d.evidence_offsets or len(d.evidence_offsets) != 2:
+            errors.append(f"traceability_invariant_failed:missing_value_offsets:{d.field_id}")
+            continue
+        es, ee = d.evidence_offsets
+        if not (0 <= es < ee <= len(body)):
+            errors.append(f"traceability_invariant_failed:invalid_value_offsets:{d.field_id}")
+        if d.added_currency is not None:
+            if not d.currency_source_span or not d.currency_source_offsets or len(d.currency_source_offsets) != 2:
+                errors.append(f"traceability_invariant_failed:missing_currency_span:{d.field_id}")
+            else:
+                cs, ce = d.currency_source_offsets
+                if not (0 <= cs < ce <= len(body)) or body[cs:ce] != d.currency_source_span:
+                    errors.append(f"traceability_invariant_failed:currency_slice_mismatch:{d.field_id}")
+                else:
+                    span_toks = {tok for tok, _ in _extract_local_currencies(d.currency_source_span)}
+                    if d.added_currency not in span_toks:
+                        errors.append(f"traceability_invariant_failed:currency_not_in_span:{d.field_id}")
+        if d.added_scale is not None:
+            if not d.scale_source_span or not d.scale_source_offsets or len(d.scale_source_offsets) != 2:
+                errors.append(f"traceability_invariant_failed:missing_scale_span:{d.field_id}")
+            else:
+                ss, se = d.scale_source_offsets
+                if not (0 <= ss < se <= len(body)) or body[ss:se] != d.scale_source_span:
+                    errors.append(f"traceability_invariant_failed:scale_slice_mismatch:{d.field_id}")
+                else:
+                    span_scls = set(_extract_local_scales(d.scale_source_span))
+                    if d.added_scale not in span_scls:
+                        errors.append(f"traceability_invariant_failed:scale_not_in_span:{d.field_id}")
+    return errors
 
 
 # ---------------------------------------------------------------------------
@@ -1329,7 +1491,12 @@ def complete_financial_answer(
     clean_cited = list(dict.fromkeys(str(cid) for cid in cited_ids if str(cid).strip()))
     preserved_citations = [dict(c) for c in citations]
 
-    def _passthrough(reason: str, *, status: str = "pass_through", flags_before: list[dict[str, Any]] | None = None) -> CompletionResult:
+    def _passthrough(
+        reason: str,
+        *,
+        status: str = "pass_through",
+        flags_before: list[dict[str, Any]] | None = None,
+    ) -> CompletionResult:
         fb = flags_before or []
         return CompletionResult(
             enabled=enabled,
@@ -1369,7 +1536,6 @@ def complete_financial_answer(
     if answer_status != "answered" or not isinstance(answer, str) or not answer.strip():
         return _passthrough(f"non_answered_status:{answer_status}")
 
-    # Vision read bypass: never process vision-routed answers or image-model outputs.
     if (
         executed_route == "vision"
         or bool(crops)
@@ -1377,7 +1543,6 @@ def complete_financial_answer(
     ):
         return _passthrough("vision_read_bypass")
 
-    # Calculation bypass: skip derived calculation questions or arithmetic expressions.
     if _CALCULATION_QUESTION_RE.search(question) or _CALCULATION_EXPR_RE.search(answer):
         return _passthrough("calculation_bypass")
 
@@ -1415,19 +1580,35 @@ def complete_financial_answer(
     if "UNKNOWN_EVIDENCE_ID" in before_codes or "MISSING_CITATIONS" in before_codes:
         return _passthrough("invalid_citation_bypass", flags_before=flags_before)
 
-    need_currency_trigger = "MISSING_CURRENCY" in before_codes
-    need_scale_trigger = "MISSING_SCALE" in before_codes
-    if not need_currency_trigger and not need_scale_trigger:
-        return _passthrough("no_missing_currency_or_scale", flags_before=flags_before)
-
-    # --- Parse ONLY Cited Reader-Visible Pages ---
+    # Parse ONLY cited reader-visible pages up front so we can also detect currencies
+    # outside frozen E1's vocabulary (e.g. CHF, CAD, SGD, S$) without modifying E1.
     cited_entries: list[_EvidenceEntry] = []
     for cid in clean_cited:
         cited_entries.extend(_extract_evidence_entries(verified_pages[cid]))
 
-    # --- Parse Answer Fields & Match Independently ---
-    q_label_tokens = _extract_label_tokens(question)
+    has_non_frozen_e1_governing_currency = any(
+        e.has_governing_unit_source
+        and any(tok not in _FROZEN_E1_CURRENCY_TOKENS for tok, _ in e.currencies)
+        for e in cited_entries
+    )
     answer_fields = _extract_answer_fields(answer, question)
+    has_bare_monetary_field = any(
+        af.quantity_class in ("monetary", "per_share") and not af.has_currency
+        for af in answer_fields
+    )
+    local_non_e1_cur_trigger = (
+        has_non_frozen_e1_governing_currency
+        and has_bare_monetary_field
+        and bool(_MONETARY_QUESTION_HINT_RE.search(question))
+    )
+
+    need_currency_trigger = ("MISSING_CURRENCY" in before_codes) or local_non_e1_cur_trigger
+    need_scale_trigger = "MISSING_SCALE" in before_codes
+    if not need_currency_trigger and not need_scale_trigger:
+        return _passthrough("no_missing_currency_or_scale", flags_before=flags_before)
+
+    # --- Match Each Field Independently Against Cited Evidence ---
+    q_label_tokens = _extract_label_tokens(question)
     field_decisions: list[FieldDecision] = []
     proposed_edits: list[tuple[int, int, str, FieldDecision]] = []
     shared_limitations: list[str] = []
@@ -1435,7 +1616,6 @@ def complete_financial_answer(
     targeted_scale_tokens: list[str] = []
 
     for af in answer_fields:
-        # Non-monetary classes never receive currency or monetary scale.
         if af.quantity_class in ("percent", "count_or_unscaled", "ratio", "date_or_code"):
             field_decisions.append(
                 FieldDecision(
@@ -1463,11 +1643,8 @@ def complete_financial_answer(
             continue
 
         cur_missing = need_currency_trigger and not af.has_currency
-        scl_missing = (
-            need_scale_trigger and not af.has_scale and af.quantity_class == "monetary"
-        )
+        scl_missing = need_scale_trigger and not af.has_scale and af.quantity_class == "monetary"
         if not cur_missing and not scl_missing:
-            # Check if answer already had a local currency unrecognized by frozen E1 (e.g. S$/SGD)
             if need_currency_trigger and af.has_currency:
                 for tok, _ in af.local_currencies:
                     if tok not in _FROZEN_E1_CURRENCY_TOKENS:
@@ -1499,9 +1676,7 @@ def complete_financial_answer(
 
         # 1. Exact signed value match within cited evidence
         val_matches = [
-            e
-            for e in cited_entries
-            if e.decimal == af.decimal and not e.is_percent
+            e for e in cited_entries if e.decimal == af.decimal and not e.is_percent
         ]
         if not val_matches:
             field_decisions.append(
@@ -1538,9 +1713,7 @@ def complete_financial_answer(
             if p_matches:
                 candidates = p_matches
             else:
-                # Reject entries explicitly belonging to a DIFFERENT period
-                non_conflicting = [e for e in candidates if not e.periods]
-                candidates = non_conflicting
+                candidates = [e for e in candidates if not e.periods]
         if not candidates:
             field_decisions.append(
                 FieldDecision(
@@ -1568,21 +1741,18 @@ def complete_financial_answer(
             continue
 
         # 3. Label overlap narrowing (claim labels first, then question labels)
-        if len(candidates) > 1:
-            claim_labels = af.label_tokens
-            if claim_labels:
-                ov = [len(e.label_tokens & claim_labels) for e in candidates]
-                max_ov = max(ov)
-                if max_ov > 0:
-                    candidates = [e for e, score in zip(candidates, ov, strict=True) if score == max_ov]
+        if len(candidates) > 1 and af.label_tokens:
+            ov = [len(e.label_tokens & af.label_tokens) for e in candidates]
+            max_ov = max(ov)
+            if max_ov > 0:
+                candidates = [e for e, score in zip(candidates, ov, strict=True) if score == max_ov]
         if len(candidates) > 1 and q_label_tokens:
             ov_q = [len(e.label_tokens & q_label_tokens) for e in candidates]
             max_q = max(ov_q)
             if max_q > 0:
                 candidates = [e for e, score in zip(candidates, ov_q, strict=True) if score == max_q]
 
-        # 4. Safety checks on narrowed candidates: noisy OCR, conflicting headers,
-        #    mixed quantity classes, missing governing source, repeated-value conflict.
+        # 4. Safety checks on narrowed candidates
         if any(e.header_noisy_ocr for e in candidates):
             field_decisions.append(
                 FieldDecision(
@@ -1635,7 +1805,6 @@ def complete_financial_answer(
             )
             continue
 
-        # Check matched evidence quantity classes (respect evidence-side per_share / non-monetary!)
         ev_classes = {e.quantity_class for e in candidates}
         if len(ev_classes) > 1:
             field_decisions.append(
@@ -1664,7 +1833,11 @@ def complete_financial_answer(
             continue
 
         matched_qclass = next(iter(ev_classes))
-        effective_qclass = "per_share" if (af.quantity_class == "per_share" or matched_qclass == "per_share") else matched_qclass
+        effective_qclass = (
+            "per_share"
+            if (af.quantity_class == "per_share" or matched_qclass == "per_share")
+            else matched_qclass
+        )
         if effective_qclass in ("percent", "count_or_unscaled", "ratio", "date_or_code"):
             field_decisions.append(
                 FieldDecision(
@@ -1691,7 +1864,6 @@ def complete_financial_answer(
             )
             continue
 
-        # Effective missing scale must be False for per_share!
         if effective_qclass == "per_share":
             scl_missing = False
 
@@ -1721,8 +1893,6 @@ def complete_financial_answer(
             )
             continue
 
-        # Repeated value check: if multiple candidate rows remain, require unanimous units
-        # AND identical governing currency/scale; otherwise skip as ambiguous repeated value.
         all_cur_pairs = [pair for e in candidates for pair in e.currencies]
         resolved_cur, cur_conflict = _resolve_unique_currency(all_cur_pairs)
         all_scales = list(dict.fromkeys(s for e in candidates for s in e.scales))
@@ -1815,7 +1985,6 @@ def complete_financial_answer(
             )
             continue
 
-        # Check syntax safety: do not edit inside quotes of JSON/key-value/URL
         if (af.start > 0 and answer[af.start - 1] in {"/", ":"} and not answer[af.start - 1].isspace()) or (
             af.end < len(answer) and answer[af.end] in {"/", "_"}
         ):
@@ -1876,6 +2045,18 @@ def complete_financial_answer(
             evidence_offsets=list(primary.evidence_offsets),
             header_span=primary.header_span,
             header_offsets=list(primary.header_offsets) if primary.header_offsets else None,
+            currency_source_span=primary.currency_source_span if add_cur is not None else None,
+            currency_source_offsets=(
+                list(primary.currency_source_offsets)
+                if (add_cur is not None and primary.currency_source_offsets is not None)
+                else None
+            ),
+            scale_source_span=primary.scale_source_span if add_scl is not None else None,
+            scale_source_offsets=(
+                list(primary.scale_source_offsets)
+                if (add_scl is not None and primary.scale_source_offsets is not None)
+                else None
+            ),
         )
         field_decisions.append(fd)
         proposed_edits.append((af.start, af.end, formatted, fd))
@@ -1912,21 +2093,26 @@ def complete_financial_answer(
             rejection_reasons.append("conflicting_overlapping_edit_spans")
             break
 
+    # Invariant 0: Verbatim traceability of every added currency and scale to cited body
+    trace_errors = _verify_unit_traceability(field_decisions, verified_pages)
+    if trace_errors:
+        rejection_reasons.extend(trace_errors)
+
     candidate_answer = answer
     if not rejection_reasons:
         for s_pos, e_pos, repl, _ in reversed(sorted_edits):
             candidate_answer = candidate_answer[:s_pos] + repl + candidate_answer[e_pos:]
 
-    # Invariant 1: exact numerical literals, signs, percents, years preserved
+    # Invariant 1: Exact numerical literals, signs, percents, years preserved
     numeric_ok = _numeric_signature(candidate_answer) == _numeric_signature(answer)
     if not numeric_ok:
         rejection_reasons.append("numeric_preservation_invariant_failed")
 
-    # Invariant 2: dates / periods preserved identically
+    # Invariant 2: Dates / periods preserved identically
     if extract_periods(candidate_answer) != extract_periods(answer):
         rejection_reasons.append("period_preservation_invariant_failed")
 
-    # Invariant 3: post-E8a frozen E1 recheck — zero NEW error flags
+    # Invariant 3: Post-E8a frozen E1 recheck — zero NEW error flags
     e1_after_report = validate_financial_answer(
         question=question,
         answer=candidate_answer,
@@ -1947,14 +2133,10 @@ def complete_financial_answer(
     if new_errors:
         rejection_reasons.append(f"new_e1_validation_errors:{sorted(new_errors)}")
 
-    # Invariant 4: verify targeted omissions were actually resolved
+    # Invariant 4: Targeted omissions resolved
     after_codes = {str(f.get("code")) for f in flags_after}
-    all_cur_fields_edited = all(
-        d.currency_decision != "skipped" for d in field_decisions
-    )
-    all_scl_fields_edited = all(
-        d.scale_decision != "skipped" for d in field_decisions
-    )
+    all_cur_fields_edited = all(d.currency_decision != "skipped" for d in field_decisions)
+    all_scl_fields_edited = all(d.scale_decision != "skipped" for d in field_decisions)
     if (
         targeted_currency_tokens
         and all_cur_fields_edited
@@ -1968,14 +2150,12 @@ def complete_financial_answer(
         and all(tok in _FROZEN_E1_SCALE_TOKENS for tok in targeted_scale_tokens)
         and "MISSING_SCALE" in after_codes
     ):
-        # Allow frozen E1's known EPS table-exception false positive when answer has per_share
         has_per_share = any(d.quantity_class == "per_share" for d in field_decisions)
         if has_per_share:
             shared_limitations.append("frozen_e1_missing_scale_on_per_share_exception")
         else:
             rejection_reasons.append("unresolved_targeted_scale_omission_in_e1")
 
-    # Confirm via E8a's local field parser that every edited field now carries its added unit
     if not rejection_reasons:
         post_fields = _extract_answer_fields(candidate_answer, question)
         if len(post_fields) != len(answer_fields):
@@ -1987,7 +2167,7 @@ def complete_financial_answer(
                 if pre_d.added_scale and not post_f.has_scale:
                     rejection_reasons.append(f"targeted_scale_not_visible_after_edit:{pre_d.field_id}")
 
-    # Invariant 5: Idempotence check (second pass must propose zero edits)
+    # Invariant 5: Idempotence check
     if not rejection_reasons and not _recursion_guard:
         second_pass = complete_financial_answer(
             question=question,
@@ -2032,6 +2212,10 @@ def complete_financial_answer(
                 evidence_offsets=d.evidence_offsets,
                 header_span=d.header_span,
                 header_offsets=d.header_offsets,
+                currency_source_span=d.currency_source_span,
+                currency_source_offsets=d.currency_source_offsets,
+                scale_source_span=d.scale_source_span,
+                scale_source_offsets=d.scale_source_offsets,
             )
             for d in field_decisions
         ]
