@@ -310,3 +310,34 @@ def test_benchmark_entrypoint_paths_exist():
         assert (eval_benchmark.SUITES_DIR / filename).is_file()
     assert (HOLDOUT_DIR / "cases.json").is_file()
     assert len(list(CASES_DIR.glob("*-case.json"))) == 8
+
+
+def test_post_chat_uses_900s_socket_timeout(monkeypatch):
+    import io
+    from src.retrieval import page_retrieval
+
+    captured = {}
+
+    class FakeResponse:
+        def __init__(self, body: bytes):
+            self._buf = io.BytesIO(body)
+
+        def read(self, *args):
+            return self._buf.read(*args)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+    def fake_urlopen(request, timeout=None):
+        captured["url"] = request.full_url
+        captured["timeout"] = timeout
+        return FakeResponse(b'{"message":{"content":"ok"}}')
+
+    monkeypatch.setattr(page_retrieval, "urlopen", fake_urlopen)
+    reply = page_retrieval.post_chat({"model": "qwen3:4b", "messages": []})
+    assert reply == {"message": {"content": "ok"}}
+    assert captured["url"] == "http://127.0.0.1:11434/api/chat"
+    assert captured["timeout"] == 900
