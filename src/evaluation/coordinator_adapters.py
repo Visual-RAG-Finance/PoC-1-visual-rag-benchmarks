@@ -41,6 +41,7 @@ from src.finance.docling_compare import (
     build_docling_tesseract_ocr_converter,
     extract_docling_page,
     extract_docling_tesseract_ocr_page,
+    resolve_docling_artifacts_identity,
 )
 from src.finance.types import (
     EvidenceRef,
@@ -349,6 +350,22 @@ def extract_pages_docling_tesseract_ocr(
         "dpi": ocr_info.get("dpi", int(round(72 * DOCLING_OCR_SCALE))),
         "traineddata_sha256": ocr_info.get("traineddata_sha256"),
     }
+    raw_artifacts_identity = ocr_info.get("docling_artifacts")
+    if isinstance(raw_artifacts_identity, dict) and raw_artifacts_identity.get("sha256"):
+        artifacts_identity = dict(raw_artifacts_identity)
+    elif artifacts_path is not None:
+        artifacts_identity = resolve_docling_artifacts_identity(artifacts_path)
+    elif ocr_info.get("docling_artifacts_sha256"):
+        artifacts_identity = {
+            "source": "converter_reported",
+            "artifacts_path": None,
+            "fingerprint_kind": "converter_reported",
+            "sha256": str(ocr_info["docling_artifacts_sha256"]),
+            "file_count": None,
+            "total_bytes": None,
+        }
+    else:
+        artifacts_identity = resolve_docling_artifacts_identity(None)
 
     for doc in documents:
         pdf_path = input_dir / doc["file"]
@@ -360,6 +377,8 @@ def extract_pages_docling_tesseract_ocr(
             "extractor": "docling_tableformer_accurate_tesseract_ocr",
             "pdf_sha256": pdf_sha,
             "docling_version": docling_version,
+            "docling_artifacts_sha256": artifacts_identity["sha256"],
+            "docling_artifacts_fingerprint_kind": artifacts_identity["fingerprint_kind"],
             "do_ocr": True,
             "tableformer_mode": "accurate",
             "device": "cpu",
@@ -449,6 +468,8 @@ def extract_pages_docling_tesseract_ocr(
                         "source": doc["id"],
                         "pdf_sha256": pdf_sha,
                         "docling_version": docling_version,
+                        "docling_artifacts": artifacts_identity,
+                        "docling_artifacts_sha256": artifacts_identity["sha256"],
                         "do_ocr": True,
                         "tableformer_mode": "accurate",
                         "device": "cpu",
@@ -465,6 +486,8 @@ def extract_pages_docling_tesseract_ocr(
     meta = {
         "extractor": "docling_tableformer_accurate_tesseract_ocr",
         "docling_version": docling_version,
+        "docling_artifacts": artifacts_identity,
+        "docling_artifacts_sha256": artifacts_identity["sha256"],
         "do_ocr": True,
         "tableformer_mode": "accurate",
         "device": "cpu",

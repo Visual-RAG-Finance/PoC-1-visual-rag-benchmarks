@@ -1209,6 +1209,53 @@ def resolve_tesseract_cli(
     }
 
 
+def resolve_docling_artifacts_identity(artifacts_path: Path | None) -> dict[str, Any]:
+    """Compute a content-based identity for local Docling model artifacts."""
+    if artifacts_path is None:
+        return {
+            "source": "docling_default_cache",
+            "artifacts_path": None,
+            "fingerprint_kind": "unpinned_default_cache",
+            "sha256": "unpinned_default_cache",
+            "file_count": None,
+            "total_bytes": None,
+        }
+
+    root = artifacts_path.resolve()
+    if not root.exists() or not root.is_dir():
+        raise RuntimeError(f"Docling artifacts directory not found or invalid: {root}")
+
+    files: list[tuple[str, int, Path]] = []
+    for path in root.rglob("*"):
+        if not path.is_file():
+            continue
+        rel_parts = path.relative_to(root).parts
+        if ".cache" in rel_parts or ".locks" in rel_parts:
+            continue
+        files.append((path.relative_to(root).as_posix(), path.stat().st_size, path))
+
+    files.sort(key=lambda item: item[0])
+    if not files:
+        raise RuntimeError(f"Docling artifacts directory contains no model files: {root}")
+
+    tree_hash = hashlib.sha256()
+    total_bytes = 0
+    for rel, size, file_path in files:
+        with file_path.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        total_bytes += size
+        tree_hash.update(f"{rel}\0{size}\0{digest}\n".encode("utf-8"))
+
+    return {
+        "source": "explicit_artifacts_path",
+        "artifacts_path": str(root),
+        "fingerprint_kind": "sha256_tree_content_v1",
+        "sha256": tree_hash.hexdigest(),
+        "file_count": len(files),
+        "total_bytes": total_bytes,
+    }
+
+
 def build_docling_tesseract_ocr_converter(
     artifacts_path: Path | None = None,
     *,
@@ -1221,12 +1268,15 @@ def build_docling_tesseract_ocr_converter(
     if find_spec("docling") is None:
         raise RuntimeError("Docling is missing. Install docling==2.156.0.")
 
+    artifacts_identity = resolve_docling_artifacts_identity(artifacts_path)
     ocr_info = resolve_tesseract_cli(
         tesseract_cmd=tesseract_cmd,
         tessdata=tessdata,
         input_dir=input_dir,
         expected_ocr_sha256=expected_ocr_sha256,
     )
+    ocr_info["docling_artifacts"] = artifacts_identity
+    ocr_info["docling_artifacts_sha256"] = artifacts_identity["sha256"]
 
     from importlib import import_module
 
@@ -1368,6 +1418,8 @@ def extract_docling_tesseract_ocr_page(
         "total_cell_count": total_cell_count,
         "ocr_score": ocr_score,
         "numeric_token_count": numeric_token_count,
+        "docling_artifacts": info.get("docling_artifacts"),
+        "docling_artifacts_sha256": info.get("docling_artifacts_sha256"),
     }
 
 

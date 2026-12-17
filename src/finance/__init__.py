@@ -50,6 +50,7 @@ _DOCLING_EXPORTS = {
     "extract_table_relations",
     "parse_markdown_tables",
     "render_comparison_markdown",
+    "resolve_docling_artifacts_identity",
     "resolve_ocr_resources",
     "resolve_tesseract_cli",
 }
@@ -101,6 +102,7 @@ __all__ = [
     "parse_markdown_tables",
     "parse_signed_decimal",
     "render_comparison_markdown",
+    "resolve_docling_artifacts_identity",
     "resolve_ocr_resources",
     "resolve_tesseract_cli",
     "validate_financial_answer",

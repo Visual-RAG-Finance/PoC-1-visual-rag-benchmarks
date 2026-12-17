@@ -774,8 +774,13 @@ def test_build_docling_tesseract_ocr_converter_configures_ocr_and_restores_env(
     )
 
     monkeypatch.setenv("TESSDATA_PREFIX", "ORIGINAL_PREFIX")
+    models_dir = tmp_path / "models"
+    models_dir.mkdir()
+    (models_dir / "model.safetensors").write_bytes(b"mock-docling-weights")
+    expected_art_sha = e3.resolve_docling_artifacts_identity(models_dir)["sha256"]
+
     converter, doc_ver, ocr_info = e3.build_docling_tesseract_ocr_converter(
-        artifacts_path=tmp_path / "models",
+        artifacts_path=models_dir,
         tessdata=tess_dir,
         expected_ocr_sha256=trained_sha,
         tesseract_cmd=str(fake_bin),
@@ -790,7 +795,7 @@ def test_build_docling_tesseract_ocr_converter_configures_ocr_and_restores_env(
     assert opts.do_table_structure is True
     assert opts.table_structure_options.mode == "accurate"
     assert opts.accelerator_options.device == "cpu"
-    assert opts.artifacts_path == (tmp_path / "models").resolve()
+    assert opts.artifacts_path == models_dir.resolve()
     assert opts.ocr_options.lang == ["eng"]
     assert opts.ocr_options.tesseract_cmd == str(fake_bin.resolve())
     assert opts.ocr_options.path == str(tess_dir.resolve())
@@ -799,6 +804,16 @@ def test_build_docling_tesseract_ocr_converter_configures_ocr_and_restores_env(
     assert ocr_info["engine"] == "tesseract_cli"
     assert ocr_info["tesseract_version"] == "tesseract 5.4.0"
     assert ocr_info["traineddata_sha256"] == trained_sha
+    assert ocr_info["docling_artifacts_sha256"] == expected_art_sha
+    assert ocr_info["docling_artifacts"]["fingerprint_kind"] == "sha256_tree_content_v1"
+
+    with pytest.raises(RuntimeError, match="Docling artifacts directory"):
+        e3.build_docling_tesseract_ocr_converter(
+            artifacts_path=tmp_path / "missing_models",
+            tessdata=tess_dir,
+            expected_ocr_sha256=trained_sha,
+            tesseract_cmd=str(fake_bin),
+        )
 
     # Ensure TESSDATA_PREFIX is still restored when initialize_pipeline raises.
     class FailingInitConverter(FakeConverter):
@@ -1058,3 +1073,51 @@ def test_resolve_tesseract_cli_requires_or_stages_tsv_config_without_mutating_in
     # Original input_dir/tessdata was never mutated.
     assert not (in_tess / "configs").exists()
     assert ["--tessdata-dir", str(staged_dir), "--list-langs"] in [c[-3:] for c in seen_cmds]
+
+
+def test_resolve_docling_artifacts_identity_hashes_content_not_path_and_rejects_invalid(
+    tmp_path: Path,
+) -> None:
+    unpinned = e3.resolve_docling_artifacts_identity(None)
+    assert unpinned["fingerprint_kind"] == "unpinned_default_cache"
+    assert unpinned["sha256"] == "unpinned_default_cache"
+    assert unpinned["artifacts_path"] is None
+
+    # Invalid / empty artifact paths fail explicitly.
+    with pytest.raises(RuntimeError, match="Docling artifacts directory"):
+        e3.resolve_docling_artifacts_identity(tmp_path / "does_not_exist")
+
+    file_not_dir = tmp_path / "file.bin"
+    file_not_dir.write_bytes(b"x")
+    with pytest.raises(RuntimeError, match="Docling artifacts directory"):
+        e3.resolve_docling_artifacts_identity(file_not_dir)
+
+    empty_dir = tmp_path / "empty_models"
+    (empty_dir / ".cache" / "huggingface").mkdir(parents=True)
+    (empty_dir / ".cache" / "huggingface" / "lock.txt").write_text("ignored", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="no model files"):
+        e3.resolve_docling_artifacts_identity(empty_dir)
+
+    # Identical content at two different paths yields the exact same content digest.
+    dir_a = tmp_path / "models_a"
+    dir_b = tmp_path / "models_b"
+    for d in (dir_a, dir_b):
+        (d / "tableformer").mkdir(parents=True)
+        (d / "config.json").write_text('{"mode":"accurate"}', encoding="utf-8")
+        (d / "tableformer" / "weights.safetensors").write_bytes(b"weights-v1")
+
+    id_a = e3.resolve_docling_artifacts_identity(dir_a)
+    id_b = e3.resolve_docling_artifacts_identity(dir_b)
+    assert id_a["fingerprint_kind"] == "sha256_tree_content_v1"
+    assert id_a["sha256"] == id_b["sha256"]
+    assert id_a["file_count"] == 2
+
+    # .cache metadata does not perturb the model content digest.
+    (dir_a / ".cache" / "huggingface").mkdir(parents=True)
+    (dir_a / ".cache" / "huggingface" / "download.lock").write_bytes(b"ephemeral")
+    assert e3.resolve_docling_artifacts_identity(dir_a)["sha256"] == id_a["sha256"]
+
+    # Mutating 1 byte of a model file at the exact same path changes the digest.
+    (dir_a / "tableformer" / "weights.safetensors").write_bytes(b"weights-v2")
+    id_a_changed = e3.resolve_docling_artifacts_identity(dir_a)
+    assert id_a_changed["sha256"] != id_a["sha256"]
