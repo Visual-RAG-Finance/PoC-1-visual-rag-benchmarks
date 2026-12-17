@@ -29,7 +29,14 @@ _CHOICES = {
     "e7": ("bm25", "dense_bge_m3", "hybrid_rrf"),
     "e6_verifier": ("local_llm", "deterministic_only"),
     "observer_failure_policy": ("stop", "continue_observers"),
-    "e8a": ("off", "deterministic_complete", "v3a_explicit", "v3b_bracket_dollar"),
+    "e8a": (
+        "off",
+        "deterministic_complete",
+        "v3a_explicit",
+        "v3b_bracket_dollar",
+        "v3c_contextual",
+        "v3bc_bracket_and_contextual",
+    ),
 }
 
 
@@ -247,6 +254,30 @@ class ExperimentConfig:
                     "e6_subject": "delivered_subject_once",
                     "table_reconstruction": True,
                     "dollar_anchor_inheritance": True,
+                }
+                requirements.append("verified_reader_visible_prompt_and_evidence_hashes")
+            elif self.e8a == "v3c_contextual":
+                policies["e8a"] = {
+                    "mode": "v3c_contextual",
+                    "rule_version": "e8a_v3c",
+                    "placement": "inline",
+                    "scope": "answered_direct_text_reads_only",
+                    "e6_subject": "delivered_subject_once",
+                    "table_reconstruction": True,
+                    "dollar_anchor_inheritance": False,
+                    "contextual_inheritance": True,
+                }
+                requirements.append("verified_reader_visible_prompt_and_evidence_hashes")
+            elif self.e8a == "v3bc_bracket_and_contextual":
+                policies["e8a"] = {
+                    "mode": "v3bc_bracket_and_contextual",
+                    "rule_version": "e8a_v3bc",
+                    "placement": "inline",
+                    "scope": "answered_direct_text_reads_only",
+                    "e6_subject": "delivered_subject_once",
+                    "table_reconstruction": True,
+                    "dollar_anchor_inheritance": True,
+                    "contextual_inheritance": True,
                 }
                 requirements.append("verified_reader_visible_prompt_and_evidence_hashes")
         return {

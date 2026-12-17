@@ -365,64 +365,78 @@ def replay_saved_responses(
                 or fd.scale_missing_detected
                 or fd.decision != "not_needed"
             ):
-                csv_rows.append(
-                    {
-                        "case_id": case_id,
-                        "variant": variant,
-                        "rule_version": active_rule_version,
-                        "case_status": comp.completion_status,
-                        "field_id": fd.field_id,
-                        "quantity_class": fd.quantity_class,
-                        "numeric_raw": fd.numeric_raw,
-                        "before": fd.before,
-                        "after": fd.after,
-                        "answer_span_start": fd.answer_span[0],
-                        "answer_span_end": fd.answer_span[1],
-                        "currency_missing_detected": fd.currency_missing_detected,
-                        "currency_decision": fd.currency_decision,
-                        "added_currency": fd.added_currency or "",
-                        "currency_inheritance_mode": fd.currency_inheritance_mode or "",
-                        "scale_missing_detected": fd.scale_missing_detected,
-                        "scale_decision": fd.scale_decision,
-                        "added_scale": fd.added_scale or "",
-                        "decision": fd.decision,
-                        "reason": fd.reason or "",
-                        "evidence_id": fd.evidence_id or "",
-                        "evidence_span": fd.evidence_span or "",
-                        "evidence_offset_start": fd.evidence_offsets[0] if fd.evidence_offsets else "",
-                        "evidence_offset_end": fd.evidence_offsets[1] if fd.evidence_offsets else "",
-                        "label_span": fd.label_span or "",
-                        "label_offset_start": fd.label_offsets[0] if fd.label_offsets else "",
-                        "label_offset_end": fd.label_offsets[1] if fd.label_offsets else "",
-                        "amount_span": fd.amount_span or "",
-                        "amount_offset_start": fd.amount_offsets[0] if fd.amount_offsets else "",
-                        "amount_offset_end": fd.amount_offsets[1] if fd.amount_offsets else "",
-                        "period_span": fd.period_span or "",
-                        "period_offset_start": fd.period_offsets[0] if fd.period_offsets else "",
-                        "period_offset_end": fd.period_offsets[1] if fd.period_offsets else "",
-                        "header_span": fd.header_span or "",
-                        "header_offset_start": fd.header_offsets[0] if fd.header_offsets else "",
-                        "header_offset_end": fd.header_offsets[1] if fd.header_offsets else "",
-                        "currency_source_span": fd.currency_source_span or "",
-                        "currency_source_offset_start": fd.currency_source_offsets[0] if fd.currency_source_offsets else "",
-                        "currency_source_offset_end": fd.currency_source_offsets[1] if fd.currency_source_offsets else "",
-                        "scale_source_span": fd.scale_source_span or "",
-                        "scale_source_offset_start": fd.scale_source_offsets[0] if fd.scale_source_offsets else "",
-                        "scale_source_offset_end": fd.scale_source_offsets[1] if fd.scale_source_offsets else "",
-                        "anchor_above_span": fd.anchor_above_span or "",
-                        "anchor_above_offset_start": fd.anchor_above_offsets[0] if fd.anchor_above_offsets else "",
-                        "anchor_above_offset_end": fd.anchor_above_offsets[1] if fd.anchor_above_offsets else "",
-                        "anchor_below_span": fd.anchor_below_span or "",
-                        "anchor_below_offset_start": fd.anchor_below_offsets[0] if fd.anchor_below_offsets else "",
-                        "anchor_below_offset_end": fd.anchor_below_offsets[1] if fd.anchor_below_offsets else "",
-                        "remaining_currency_omission": fd.remaining_currency_omission,
-                        "remaining_scale_omission": fd.remaining_scale_omission,
-                        "activation_sources": ";".join(comp.activation_sources),
-                        "human_review_currency_supported": "",
-                        "human_review_scale_supported": "",
-                        "human_review_notes": "",
-                    }
-                )
+                row_dict: dict[str, Any] = {
+                    "case_id": case_id,
+                    "variant": variant,
+                    "rule_version": active_rule_version,
+                    "case_status": comp.completion_status,
+                    "field_id": fd.field_id,
+                    "quantity_class": fd.quantity_class,
+                    "numeric_raw": fd.numeric_raw,
+                    "before": fd.before,
+                    "after": fd.after,
+                    "answer_span_start": fd.answer_span[0],
+                    "answer_span_end": fd.answer_span[1],
+                    "currency_missing_detected": fd.currency_missing_detected,
+                    "currency_decision": fd.currency_decision,
+                    "added_currency": fd.added_currency or "",
+                    "currency_inheritance_mode": fd.currency_inheritance_mode or "",
+                    "scale_missing_detected": fd.scale_missing_detected,
+                    "scale_decision": fd.scale_decision,
+                    "added_scale": fd.added_scale or "",
+                    "decision": fd.decision,
+                    "reason": fd.reason or "",
+                    "evidence_id": fd.evidence_id or "",
+                    "evidence_span": fd.evidence_span or "",
+                    "evidence_offset_start": fd.evidence_offsets[0] if fd.evidence_offsets else "",
+                    "evidence_offset_end": fd.evidence_offsets[1] if fd.evidence_offsets else "",
+                    "label_span": fd.label_span or "",
+                    "label_offset_start": fd.label_offsets[0] if fd.label_offsets else "",
+                    "label_offset_end": fd.label_offsets[1] if fd.label_offsets else "",
+                    "amount_span": fd.amount_span or "",
+                    "amount_offset_start": fd.amount_offsets[0] if fd.amount_offsets else "",
+                    "amount_offset_end": fd.amount_offsets[1] if fd.amount_offsets else "",
+                    "period_span": fd.period_span or "",
+                    "period_offset_start": fd.period_offsets[0] if fd.period_offsets else "",
+                    "period_offset_end": fd.period_offsets[1] if fd.period_offsets else "",
+                    "header_span": fd.header_span or "",
+                    "header_offset_start": fd.header_offsets[0] if fd.header_offsets else "",
+                    "header_offset_end": fd.header_offsets[1] if fd.header_offsets else "",
+                    "currency_source_span": fd.currency_source_span or "",
+                    "currency_source_offset_start": fd.currency_source_offsets[0] if fd.currency_source_offsets else "",
+                    "currency_source_offset_end": fd.currency_source_offsets[1] if fd.currency_source_offsets else "",
+                    "scale_source_span": fd.scale_source_span or "",
+                    "scale_source_offset_start": fd.scale_source_offsets[0] if fd.scale_source_offsets else "",
+                    "scale_source_offset_end": fd.scale_source_offsets[1] if fd.scale_source_offsets else "",
+                    "anchor_above_span": fd.anchor_above_span or "",
+                    "anchor_above_offset_start": fd.anchor_above_offsets[0] if fd.anchor_above_offsets else "",
+                    "anchor_above_offset_end": fd.anchor_above_offsets[1] if fd.anchor_above_offsets else "",
+                    "anchor_below_span": fd.anchor_below_span or "",
+                    "anchor_below_offset_start": fd.anchor_below_offsets[0] if fd.anchor_below_offsets else "",
+                    "anchor_below_offset_end": fd.anchor_below_offsets[1] if fd.anchor_below_offsets else "",
+                    "remaining_currency_omission": fd.remaining_currency_omission,
+                    "remaining_scale_omission": fd.remaining_scale_omission,
+                    "activation_sources": ";".join(comp.activation_sources),
+                    "human_review_currency_supported": "",
+                    "human_review_scale_supported": "",
+                    "human_review_notes": "",
+                }
+                if variant in ("v3c_contextual", "v3bc_bracket_and_contextual"):
+                    row_dict.update(
+                        {
+                            "scale_inheritance_mode": fd.scale_inheritance_mode or "",
+                            "period_inheritance_mode": fd.period_inheritance_mode or "",
+                            "context_source_span": fd.context_source_span or "",
+                            "context_source_offset_start": (
+                                fd.context_source_offsets[0] if fd.context_source_offsets else ""
+                            ),
+                            "context_source_offset_end": (
+                                fd.context_source_offsets[1] if fd.context_source_offsets else ""
+                            ),
+                            "context_scope": fd.context_scope or "",
+                        }
+                    )
+                csv_rows.append(row_dict)
 
         audit_records.append(
             {
@@ -520,6 +534,17 @@ def replay_saved_responses(
         "human_review_scale_supported",
         "human_review_notes",
     ]
+    if variant in ("v3c_contextual", "v3bc_bracket_and_contextual"):
+        csv_fieldnames.extend(
+            [
+                "scale_inheritance_mode",
+                "period_inheritance_mode",
+                "context_source_span",
+                "context_source_offset_start",
+                "context_source_offset_end",
+                "context_scope",
+            ]
+        )
     with csv_path.open("w", encoding="utf-8", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=csv_fieldnames)
         writer.writeheader()
@@ -598,7 +623,10 @@ def main(argv: list[str] | None = None) -> int:
         "--variant",
         choices=tuple(E8A_VARIANT_TO_RULE_VERSION),
         default="deterministic_complete",
-        help="E8a variant to execute (deterministic_complete, v3a_explicit, v3b_bracket_dollar).",
+        help=(
+            "E8a variant to execute (deterministic_complete, v3a_explicit, "
+            "v3b_bracket_dollar, v3c_contextual, v3bc_bracket_and_contextual)."
+        ),
     )
     parser.add_argument("--expected-archive-sha256", help="Expected 64-char SHA-256 of the input ZIP archive.")
     parser.add_argument("--expected-responses-sha256", help="Expected 64-char SHA-256 of responses.jsonl.")

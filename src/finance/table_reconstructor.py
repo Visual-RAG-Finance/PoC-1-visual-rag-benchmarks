@@ -96,6 +96,13 @@ class ReconstructedEntry:
     row_index: int | None = None
     row_line_index: int = 0
     alignment_uncertain: bool = False
+    # Opt-in V3-C / V3-BC contextual provenance metadata (unused / None in V3-A and V3-B)
+    contextual_currency_mode: str | None = None
+    contextual_scale_mode: str | None = None
+    contextual_period_mode: str | None = None
+    context_source_span: str | None = None
+    context_source_offsets: tuple[int, int] | None = None
+    context_scope: str | None = None
 
 
 @dataclass(frozen=True)

@@ -28,6 +28,7 @@ from decimal import Decimal
 from time import perf_counter
 from typing import Any
 
+from src.finance.contextual_inheritance import apply_contextual_inheritance
 from src.finance.table_reconstructor import (
     ReconstructedEntry,
     ReconstructorHelpers,
@@ -45,10 +46,14 @@ from src.finance.validator import ValidationReport, validate_financial_answer
 E8A_RULE_VERSION = "e8a_v1"
 E8A_V3A_RULE_VERSION = "e8a_v3a"
 E8A_V3B_RULE_VERSION = "e8a_v3b"
+E8A_V3C_RULE_VERSION = "e8a_v3c"
+E8A_V3BC_RULE_VERSION = "e8a_v3bc"
 E8A_VARIANT_TO_RULE_VERSION: dict[str, str] = {
     "deterministic_complete": E8A_RULE_VERSION,
     "v3a_explicit": E8A_V3A_RULE_VERSION,
     "v3b_bracket_dollar": E8A_V3B_RULE_VERSION,
+    "v3c_contextual": E8A_V3C_RULE_VERSION,
+    "v3bc_bracket_and_contextual": E8A_V3BC_RULE_VERSION,
 }
 
 # Active ISO 4217 three-letter alphabetic currency codes (standard international reference).
@@ -448,9 +453,26 @@ class FieldDecision:
     anchor_above_offsets: list[int] | None = None
     anchor_below_span: str | None = None
     anchor_below_offsets: list[int] | None = None
+    scale_inheritance_mode: str | None = None
+    period_inheritance_mode: str | None = None
+    context_source_span: str | None = None
+    context_source_offsets: list[int] | None = None
+    context_scope: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        data = asdict(self)
+        # Preserve exact V3-A / V3-B serialized schema when contextual fields are unused.
+        ctx_keys = (
+            "scale_inheritance_mode",
+            "period_inheritance_mode",
+            "context_source_span",
+            "context_source_offsets",
+            "context_scope",
+        )
+        if all(data.get(k) is None for k in ctx_keys):
+            for k in ctx_keys:
+                data.pop(k, None)
+        return data
 
 
 @dataclass(frozen=True)
@@ -1501,6 +1523,7 @@ def _verify_unit_traceability(
             ("label", d.label_span, d.label_offsets),
             ("amount", d.amount_span, d.amount_offsets),
             ("period", d.period_span, d.period_offsets),
+            ("context", d.context_source_span, d.context_source_offsets),
         ):
             if span_val is not None:
                 if not span_off or len(span_off) != 2:
@@ -1619,8 +1642,14 @@ def complete_financial_answer(
             f"Unknown E8a variant {variant!r}; expected one of {tuple(E8A_VARIANT_TO_RULE_VERSION)}."
         )
     active_rule_version = E8A_VARIANT_TO_RULE_VERSION[variant]
-    use_v3_table = variant in ("v3a_explicit", "v3b_bracket_dollar")
-    allow_bracket_dollar = variant == "v3b_bracket_dollar"
+    use_v3_table = variant in (
+        "v3a_explicit",
+        "v3b_bracket_dollar",
+        "v3c_contextual",
+        "v3bc_bracket_and_contextual",
+    )
+    allow_bracket_dollar = variant in ("v3b_bracket_dollar", "v3bc_bracket_and_contextual")
+    use_contextual = variant in ("v3c_contextual", "v3bc_bracket_and_contextual")
 
     t0 = perf_counter()
     clean_cited = list(dict.fromkeys(str(cid) for cid in cited_ids if str(cid).strip()))
@@ -1730,6 +1759,13 @@ def complete_financial_answer(
                 usable_text=vp.usable_text,
                 helpers=rec_helpers,
             )
+            if use_contextual:
+                page_recs = apply_contextual_inheritance(
+                    body=vp.body,
+                    route_hint=vp.route_hint,
+                    entries=page_recs,
+                    helpers=rec_helpers,
+                )
             v3_entries_by_page[cid] = page_recs
             cited_entries.extend(page_recs)
     else:
@@ -2313,7 +2349,7 @@ def complete_financial_answer(
             elif resolved_cur is not None:
                 add_cur = resolved_cur
                 cur_dec = "applied"
-                cur_inh_mode = "explicit"
+                cur_inh_mode = getattr(primary, "contextual_currency_mode", None) or "explicit"
                 eff_cur_src_span = primary.currency_source_span
                 eff_cur_src_off = (
                     list(primary.currency_source_offsets)
@@ -2433,11 +2469,31 @@ def complete_financial_answer(
         if add_scl is not None:
             targeted_scale_tokens.append(add_scl)
 
-        edit_reason = (
-            "bracket_dollar_anchors_resolved"
-            if cur_inh_mode == "bracket_dollar_anchors"
-            else "governed_unit_resolved"
+        if cur_inh_mode == "bracket_dollar_anchors" and use_contextual and (
+            getattr(primary, "contextual_scale_mode", None) is not None
+        ):
+            edit_reason = "bracket_dollar_and_contextual_resolved"
+        elif cur_inh_mode == "bracket_dollar_anchors":
+            edit_reason = "bracket_dollar_anchors_resolved"
+        elif use_contextual and (
+            getattr(primary, "contextual_currency_mode", None) is not None
+            or getattr(primary, "contextual_scale_mode", None) is not None
+            or getattr(primary, "contextual_period_mode", None) is not None
+        ):
+            edit_reason = "contextual_declaration_resolved"
+        else:
+            edit_reason = "governed_unit_resolved"
+
+        scl_inh_mode: str | None = None
+        if use_contextual and add_scl is not None:
+            scl_inh_mode = getattr(primary, "contextual_scale_mode", None) or "explicit"
+        per_inh_mode: str | None = (
+            getattr(primary, "contextual_period_mode", None) if use_contextual else None
         )
+        ctx_src_span = getattr(primary, "context_source_span", None) if use_contextual else None
+        ctx_src_off_raw = getattr(primary, "context_source_offsets", None) if use_contextual else None
+        ctx_scope = getattr(primary, "context_scope", None) if use_contextual else None
+
         fd = FieldDecision(
             field_id=af.field_id,
             numeric_raw=af.numeric_raw,
@@ -2483,6 +2539,11 @@ def complete_financial_answer(
             anchor_above_offsets=anchor_above_offsets,
             anchor_below_span=anchor_below_span,
             anchor_below_offsets=anchor_below_offsets,
+            scale_inheritance_mode=scl_inh_mode,
+            period_inheritance_mode=per_inh_mode,
+            context_source_span=ctx_src_span,
+            context_source_offsets=list(ctx_src_off_raw) if ctx_src_off_raw is not None else None,
+            context_scope=ctx_scope,
         )
         field_decisions.append(fd)
         proposed_edits.append((af.start, af.end, formatted, fd, af.abs_decimal))

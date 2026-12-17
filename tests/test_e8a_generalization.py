@@ -472,6 +472,7 @@ def test_anti_overfitting_no_hardcoded_benchmark_ids_or_issuers_in_e8a_source() 
     e8a_files = [
         repo_root / "src" / "finance" / "unit_completer.py",
         repo_root / "src" / "finance" / "table_reconstructor.py",
+        repo_root / "src" / "finance" / "contextual_inheritance.py",
         repo_root / "src" / "evaluation" / "e8a_replay.py",
     ]
     forbidden_tokens = (
