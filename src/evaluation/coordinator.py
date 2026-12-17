@@ -45,6 +45,7 @@ from src.evaluation.coordinator_types import (
 )
 from src.evaluation.external import load_external
 from src.finance.docling_compare import build_docling_converter, extract_docling_page
+from src.finance.unit_completer import PromptIntegrityError, complete_financial_answer
 from src.finance.validator import validate_financial_answer
 from src.retrieval.bge_m3_retrieval import unload_embed_model, verify_bge_m3_model
 from src.retrieval.claim_verifier import verify_response
@@ -141,6 +142,7 @@ class CoordinatorDependencies:
     e2_proposal_caller: Callable[[dict[str, Any]], dict[str, Any]] = post_chat
     e1_validator_fn: Callable[..., Any] = validate_financial_answer
     e6_verifier_fn: Callable[..., dict[str, Any]] = verify_response
+    e8a_completer_fn: Callable[..., Any] = complete_financial_answer
     ollama_model_lookup: Callable[[str], dict[str, Any]] = lookup_ollama_model_info
     expected_ocr_sha256: str = OCR_SHA256
     require_clean_git: bool = True
@@ -514,71 +516,213 @@ def run_experiment(
                     final_answer = reader_result.answer
                     final_citations = reader_result.citations
 
-                # --- Stage 6: Observe with E1 / E6 (Non-mutating, dual subjects) ---
+                # --- Stage 6: Observe with E1 / E8a / E6 ---
                 t6 = perf_counter()
                 observations: list[Observation] = []
-                subjects: list[tuple[str, str | None, list[str], str | dict[str, Any]]] = []
-                if reader_result.answer is not None:
-                    subjects.append(
-                        (
+                completion_payload: dict[str, Any] | None = None
+
+                if config.e8a != "off":
+                    # 1. Preserve initial E1 observation on original reader answer (non-mutating).
+                    initial_e1_raw: dict[str, Any] | None = None
+                    if reader_result.answer is not None and reader_result.answer_status != "NOT_COVERED":
+                        initial_e1_obs = observe_e1(
                             "reader",
+                            question,
                             reader_result.answer,
                             reader_result.evidence_ids,
-                            {
-                                "answer": reader_result.answer,
-                                "evidence_ids": reader_result.evidence_ids,
-                            },
+                            evidence_set,
+                            validator_fn=active_deps.e1_validator_fn,
                         )
-                    )
-                elif reader_result.answer_status == "NOT_COVERED":
-                    raw_content = None
-                    if isinstance(reader_result.raw_response, dict):
-                        msg = reader_result.raw_response.get("message")
-                        if isinstance(msg, dict) and isinstance(msg.get("content"), str):
-                            raw_content = msg["content"]
-                    refusal_payload: str | dict[str, Any] = (
-                        raw_content
-                        if raw_content is not None
-                        else {"answer": "NOT_COVERED", "evidence_ids": []}
-                    )
-                    subjects.append(("reader", None, [], refusal_payload))
-                if calc_result.calculation_status == "computed" and calc_result.formatted_answer:
-                    e2_ev_ids = [c["evidence_id"] for c in calc_result.citations if "evidence_id" in c]
-                    subjects.append(
-                        (
-                            "e2_candidate",
-                            calc_result.formatted_answer,
-                            e2_ev_ids,
-                            {
-                                "answer": calc_result.formatted_answer,
-                                "evidence_ids": e2_ev_ids,
-                            },
-                        )
-                    )
+                        observations.append(initial_e1_obs)
+                        if isinstance(initial_e1_obs.raw_verifier_reply, dict):
+                            initial_e1_raw = initial_e1_obs.raw_verifier_reply
 
-                for subject_id, subj_answer, subj_ids, subj_reply in subjects:
-                    if config.e1 == "observe" and subj_answer is not None:
+                    # 2. Run deterministic E8a on answered direct text reads only.
+                    t_e8a = perf_counter()
+                    executed_route = (
+                        (reader_result.routing_trace or {}).get("final_route")
+                        if isinstance(reader_result.routing_trace, dict)
+                        else ("vision" if reader_result.crops else "text")
+                    )
+                    try:
+                        comp = active_deps.e8a_completer_fn(
+                            question=question,
+                            answer=reader_result.answer,
+                            answer_status=reader_result.answer_status,
+                            cited_ids=reader_result.evidence_ids,
+                            citations=reader_result.citations,
+                            prompt=reader_result.prompt,
+                            prompt_sha256=reader_result.prompt_sha256,
+                            evidence_pages_meta=evidence_set.to_dict()["pages"],
+                            initial_e1_report=initial_e1_raw,
+                            executed_route=executed_route,
+                            reader_model=reader_result.model,
+                            crops=reader_result.crops,
+                            final_answer_source=final_source,
+                            calculation_status=calc_result.calculation_status,
+                            enabled=True,
+                            variant=config.e8a,
+                        )
+                    except PromptIntegrityError as error:
+                        stage_timings["complete_e8a"] = round(perf_counter() - t_e8a, 6)
+                        errors.append(f"e8a_integrity_error:{error}")
+                        query_record = QueryResult(
+                            case_id=case_id,
+                            question=question,
+                            question_sha256=q_sha,
+                            execution_status="blocked",
+                            answer_status=reader_result.answer_status,
+                            calculation_status=calc_result.calculation_status,
+                            verification_status="blocked",
+                            ranks=ranks,
+                            evidence_set=evidence_set,
+                            reader_result=reader_result,
+                            calculation_result=calc_result,
+                            observations=observations,
+                            final_answer_source="none",
+                            final_answer=None,
+                            final_citations=[],
+                            stage_timings=stage_timings,
+                            errors=errors,
+                            completion_result=None,
+                        )
+                        out.write(json.dumps(query_record.to_dict()) + "\n")
+                        out.flush()
+                        blocked_case_id = case_id
+                        break
+                    stage_timings["complete_e8a"] = round(perf_counter() - t_e8a, 6)
+                    completion_payload = comp.to_dict() if hasattr(comp, "to_dict") else dict(comp)
+
+                    if comp.answer_changed and comp.completed_answer is not None:
+                        final_source = "e8a"
+                        final_answer = comp.completed_answer
+                        final_citations = list(reader_result.citations)
+                        # 3. Recheck edited candidate with E1.
                         observations.append(
                             observe_e1(
-                                subject_id,
+                                "e8a_candidate",
                                 question,
-                                subj_answer,
-                                subj_ids,
+                                comp.completed_answer,
+                                list(comp.preserved_evidence_ids),
                                 evidence_set,
                                 validator_fn=active_deps.e1_validator_fn,
                             )
                         )
-                    if config.e6 == "observe":
+                        # 4. Live E6 verifies ONLY the delivered subject once.
                         observations.append(
                             observe_e6(
-                                subject_id,
+                                "e8a_candidate",
                                 question,
-                                subj_reply,
+                                {
+                                    "answer": comp.completed_answer,
+                                    "evidence_ids": list(comp.preserved_evidence_ids),
+                                },
                                 evidence_set,
                                 e6_verifier=config.e6_verifier,
                                 verifier_fn=active_deps.e6_verifier_fn,
                             )
                         )
+                    else:
+                        # Pass-through / skipped / rejected: live E6 verifies reader once.
+                        if reader_result.answer is not None and reader_result.answer_status != "NOT_COVERED":
+                            e6_reply: str | dict[str, Any] = {
+                                "answer": reader_result.answer,
+                                "evidence_ids": reader_result.evidence_ids,
+                            }
+                            observations.append(
+                                observe_e6(
+                                    "reader",
+                                    question,
+                                    e6_reply,
+                                    evidence_set,
+                                    e6_verifier=config.e6_verifier,
+                                    verifier_fn=active_deps.e6_verifier_fn,
+                                )
+                            )
+                        elif reader_result.answer_status == "NOT_COVERED":
+                            raw_content = None
+                            if isinstance(reader_result.raw_response, dict):
+                                msg = reader_result.raw_response.get("message")
+                                if isinstance(msg, dict) and isinstance(msg.get("content"), str):
+                                    raw_content = msg["content"]
+                            refusal_payload: str | dict[str, Any] = (
+                                raw_content
+                                if raw_content is not None
+                                else {"answer": "NOT_COVERED", "evidence_ids": []}
+                            )
+                            observations.append(
+                                observe_e6(
+                                    "reader",
+                                    question,
+                                    refusal_payload,
+                                    evidence_set,
+                                    e6_verifier=config.e6_verifier,
+                                    verifier_fn=active_deps.e6_verifier_fn,
+                                )
+                            )
+                else:
+                    subjects: list[tuple[str, str | None, list[str], str | dict[str, Any]]] = []
+                    if reader_result.answer is not None:
+                        subjects.append(
+                            (
+                                "reader",
+                                reader_result.answer,
+                                reader_result.evidence_ids,
+                                {
+                                    "answer": reader_result.answer,
+                                    "evidence_ids": reader_result.evidence_ids,
+                                },
+                            )
+                        )
+                    elif reader_result.answer_status == "NOT_COVERED":
+                        raw_content = None
+                        if isinstance(reader_result.raw_response, dict):
+                            msg = reader_result.raw_response.get("message")
+                            if isinstance(msg, dict) and isinstance(msg.get("content"), str):
+                                raw_content = msg["content"]
+                        refusal_payload = (
+                            raw_content
+                            if raw_content is not None
+                            else {"answer": "NOT_COVERED", "evidence_ids": []}
+                        )
+                        subjects.append(("reader", None, [], refusal_payload))
+                    if calc_result.calculation_status == "computed" and calc_result.formatted_answer:
+                        e2_ev_ids = [c["evidence_id"] for c in calc_result.citations if "evidence_id" in c]
+                        subjects.append(
+                            (
+                                "e2_candidate",
+                                calc_result.formatted_answer,
+                                e2_ev_ids,
+                                {
+                                    "answer": calc_result.formatted_answer,
+                                    "evidence_ids": e2_ev_ids,
+                                },
+                            )
+                        )
+
+                    for subject_id, subj_answer, subj_ids, subj_reply in subjects:
+                        if config.e1 == "observe" and subj_answer is not None:
+                            observations.append(
+                                observe_e1(
+                                    subject_id,
+                                    question,
+                                    subj_answer,
+                                    subj_ids,
+                                    evidence_set,
+                                    validator_fn=active_deps.e1_validator_fn,
+                                )
+                            )
+                        if config.e6 == "observe":
+                            observations.append(
+                                observe_e6(
+                                    subject_id,
+                                    question,
+                                    subj_reply,
+                                    evidence_set,
+                                    e6_verifier=config.e6_verifier,
+                                    verifier_fn=active_deps.e6_verifier_fn,
+                                )
+                            )
                 stage_timings["observe"] = round(perf_counter() - t6, 6)
 
                 blocked_obs = [o for o in observations if o.verification_status == "blocked"]
@@ -611,6 +755,7 @@ def run_experiment(
                     final_citations=final_citations,
                     stage_timings=stage_timings,
                     errors=errors,
+                    completion_result=completion_payload,
                 )
                 out.write(json.dumps(query_record.to_dict()) + "\n")
                 out.flush()
