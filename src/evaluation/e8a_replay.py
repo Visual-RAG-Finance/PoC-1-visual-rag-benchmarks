@@ -24,11 +24,13 @@ from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from time import perf_counter
 from typing import Any
 
 from src.core.config import ROOT
+from src.core.experiment_config import ExperimentConfig
 from src.finance.unit_completer import (
-    E8A_RULE_VERSION,
+    E8A_VARIANT_TO_RULE_VERSION,
     PromptIntegrityError,
     complete_financial_answer,
 )
@@ -136,8 +138,30 @@ def replay_saved_responses(
     archive_path: Path | None = None,
     run_dir: Path | None = None,
     spec: ReplayVerificationSpec | None = None,
+    variant: str = "deterministic_complete",
 ) -> dict[str, Any]:
     """Replay all saved coordinator query records offline through E8a once."""
+    if variant not in E8A_VARIANT_TO_RULE_VERSION:
+        raise ReplayIntegrityError(
+            f"Unknown E8a variant {variant!r}; expected one of {tuple(E8A_VARIANT_TO_RULE_VERSION)}."
+        )
+    active_rule_version = E8A_VARIANT_TO_RULE_VERSION[variant]
+    e8a_cfg_record = ExperimentConfig(
+        execution_path="coordinator",
+        run_kind="formal",
+        reader="auto",
+        e1="observe",
+        e2="off",
+        e3="baseline",
+        e4="full_page",
+        e5="selective_text_first",
+        e6="observe",
+        e6_verifier="local_llm",
+        e7="hybrid_rrf",
+        observer_failure_policy="stop",
+        e8a=variant,
+    ).record()
+    t_replay_start = perf_counter()
     active_spec = spec or ReplayVerificationSpec()
     run_meta, resp_bytes, archive_sha, source_label = _load_saved_run(
         archive_path=archive_path,
@@ -274,6 +298,7 @@ def replay_saved_responses(
                 final_answer_source=str(rec.get("final_answer_source") or "reader"),
                 calculation_status=str(calc_res.get("calculation_status") or "disabled"),
                 enabled=True,
+                variant=variant,
             )
         except PromptIntegrityError as error:
             raise ReplayIntegrityError(f"Case {case_id} failed prompt/evidence integrity: {error}") from error
@@ -343,6 +368,8 @@ def replay_saved_responses(
                 csv_rows.append(
                     {
                         "case_id": case_id,
+                        "variant": variant,
+                        "rule_version": active_rule_version,
                         "case_status": comp.completion_status,
                         "field_id": fd.field_id,
                         "quantity_class": fd.quantity_class,
@@ -354,6 +381,7 @@ def replay_saved_responses(
                         "currency_missing_detected": fd.currency_missing_detected,
                         "currency_decision": fd.currency_decision,
                         "added_currency": fd.added_currency or "",
+                        "currency_inheritance_mode": fd.currency_inheritance_mode or "",
                         "scale_missing_detected": fd.scale_missing_detected,
                         "scale_decision": fd.scale_decision,
                         "added_scale": fd.added_scale or "",
@@ -363,6 +391,15 @@ def replay_saved_responses(
                         "evidence_span": fd.evidence_span or "",
                         "evidence_offset_start": fd.evidence_offsets[0] if fd.evidence_offsets else "",
                         "evidence_offset_end": fd.evidence_offsets[1] if fd.evidence_offsets else "",
+                        "label_span": fd.label_span or "",
+                        "label_offset_start": fd.label_offsets[0] if fd.label_offsets else "",
+                        "label_offset_end": fd.label_offsets[1] if fd.label_offsets else "",
+                        "amount_span": fd.amount_span or "",
+                        "amount_offset_start": fd.amount_offsets[0] if fd.amount_offsets else "",
+                        "amount_offset_end": fd.amount_offsets[1] if fd.amount_offsets else "",
+                        "period_span": fd.period_span or "",
+                        "period_offset_start": fd.period_offsets[0] if fd.period_offsets else "",
+                        "period_offset_end": fd.period_offsets[1] if fd.period_offsets else "",
                         "header_span": fd.header_span or "",
                         "header_offset_start": fd.header_offsets[0] if fd.header_offsets else "",
                         "header_offset_end": fd.header_offsets[1] if fd.header_offsets else "",
@@ -372,6 +409,12 @@ def replay_saved_responses(
                         "scale_source_span": fd.scale_source_span or "",
                         "scale_source_offset_start": fd.scale_source_offsets[0] if fd.scale_source_offsets else "",
                         "scale_source_offset_end": fd.scale_source_offsets[1] if fd.scale_source_offsets else "",
+                        "anchor_above_span": fd.anchor_above_span or "",
+                        "anchor_above_offset_start": fd.anchor_above_offsets[0] if fd.anchor_above_offsets else "",
+                        "anchor_above_offset_end": fd.anchor_above_offsets[1] if fd.anchor_above_offsets else "",
+                        "anchor_below_span": fd.anchor_below_span or "",
+                        "anchor_below_offset_start": fd.anchor_below_offsets[0] if fd.anchor_below_offsets else "",
+                        "anchor_below_offset_end": fd.anchor_below_offsets[1] if fd.anchor_below_offsets else "",
                         "remaining_currency_omission": fd.remaining_currency_omission,
                         "remaining_scale_omission": fd.remaining_scale_omission,
                         "activation_sources": ";".join(comp.activation_sources),
@@ -386,7 +429,9 @@ def replay_saved_responses(
                 "type": "e8a_replay_audit",
                 "case_id": case_id,
                 "source_run_id": run_meta.get("run_id"),
-                "rule_version": E8A_RULE_VERSION,
+                "variant": variant,
+                "rule_version": active_rule_version,
+                "e8a_configuration_sha256": e8a_cfg_record["configuration_sha256"],
                 "executed_route": executed_route,
                 "reader_model": reader_res.get("model"),
                 "original_answer_status": reader_res.get("answer_status"),
@@ -421,6 +466,8 @@ def replay_saved_responses(
     csv_path = out_dir / "e8a_field_decisions.csv"
     csv_fieldnames = [
         "case_id",
+        "variant",
+        "rule_version",
         "case_status",
         "field_id",
         "quantity_class",
@@ -432,6 +479,7 @@ def replay_saved_responses(
         "currency_missing_detected",
         "currency_decision",
         "added_currency",
+        "currency_inheritance_mode",
         "scale_missing_detected",
         "scale_decision",
         "added_scale",
@@ -441,6 +489,15 @@ def replay_saved_responses(
         "evidence_span",
         "evidence_offset_start",
         "evidence_offset_end",
+        "label_span",
+        "label_offset_start",
+        "label_offset_end",
+        "amount_span",
+        "amount_offset_start",
+        "amount_offset_end",
+        "period_span",
+        "period_offset_start",
+        "period_offset_end",
         "header_span",
         "header_offset_start",
         "header_offset_end",
@@ -450,6 +507,12 @@ def replay_saved_responses(
         "scale_source_span",
         "scale_source_offset_start",
         "scale_source_offset_end",
+        "anchor_above_span",
+        "anchor_above_offset_start",
+        "anchor_above_offset_end",
+        "anchor_below_span",
+        "anchor_below_offset_start",
+        "anchor_below_offset_end",
         "remaining_currency_omission",
         "remaining_scale_omission",
         "activation_sources",
@@ -465,12 +528,17 @@ def replay_saved_responses(
 
     code_git = collect_git_provenance(ROOT)
     finished_utc = datetime.now(UTC).isoformat()
+    elapsed_seconds = round(perf_counter() - t_replay_start, 6)
     summary: dict[str, Any] = {
         "schema_version": 1,
         "experiment": "E8a_offline_replay",
-        "rule_version": E8A_RULE_VERSION,
+        "variant": variant,
+        "rule_version": active_rule_version,
+        "e8a_configuration_sha256": e8a_cfg_record["configuration_sha256"],
+        "e8a_effective_configuration": e8a_cfg_record["effective_configuration"],
         "models_invoked": 0,
         "fresh_pdf_extraction": False,
+        "elapsed_seconds": elapsed_seconds,
         "code_provenance": code_git,
         "source_provenance": {
             "source_label": source_label,
@@ -526,6 +594,12 @@ def main(argv: list[str] | None = None) -> int:
     src_group.add_argument("--archive", type=Path, help="Private ZIP archive containing a saved coordinator run.")
     src_group.add_argument("--run-dir", type=Path, help="Extracted saved coordinator run directory.")
     parser.add_argument("--output-dir", type=Path, required=True, help="Output directory for private E8a replay artifacts.")
+    parser.add_argument(
+        "--variant",
+        choices=tuple(E8A_VARIANT_TO_RULE_VERSION),
+        default="deterministic_complete",
+        help="E8a variant to execute (deterministic_complete, v3a_explicit, v3b_bracket_dollar).",
+    )
     parser.add_argument("--expected-archive-sha256", help="Expected 64-char SHA-256 of the input ZIP archive.")
     parser.add_argument("--expected-responses-sha256", help="Expected 64-char SHA-256 of responses.jsonl.")
     parser.add_argument("--expected-run-id", help="Expected run_id inside the archive/run.json.")
@@ -556,6 +630,7 @@ def main(argv: list[str] | None = None) -> int:
             run_dir=args.run_dir,
             output_dir=args.output_dir,
             spec=spec,
+            variant=args.variant,
         )
     except ReplayIntegrityError as error:
         parser.exit(2, f"E8a replay integrity error: {error}\n")

@@ -29,7 +29,7 @@ _CHOICES = {
     "e7": ("bm25", "dense_bge_m3", "hybrid_rrf"),
     "e6_verifier": ("local_llm", "deterministic_only"),
     "observer_failure_policy": ("stop", "continue_observers"),
-    "e8a": ("off", "deterministic_complete"),
+    "e8a": ("off", "deterministic_complete", "v3a_explicit", "v3b_bracket_dollar"),
 }
 
 
@@ -85,7 +85,7 @@ class ExperimentConfig:
             if self.e1 != "observe" and self.e6 != "observe":
                 raise ValueError("continue_observers requires an enabled E1 or E6 observer.")
 
-        if self.e8a == "deterministic_complete":
+        if self.e8a != "off":
             required_p3 = {
                 "execution_path": "coordinator",
                 "run_kind": "formal",
@@ -107,7 +107,7 @@ class ExperimentConfig:
             }
             if mismatched:
                 raise ValueError(
-                    "E8a deterministic_complete requires formal coordinator P3 settings "
+                    f"E8a {self.e8a} requires formal coordinator P3 settings "
                     f"(mismatched: {mismatched})."
                 )
 
@@ -225,6 +225,28 @@ class ExperimentConfig:
                     "placement": "inline",
                     "scope": "answered_direct_text_reads_only",
                     "e6_subject": "delivered_subject_once",
+                }
+                requirements.append("verified_reader_visible_prompt_and_evidence_hashes")
+            elif self.e8a == "v3a_explicit":
+                policies["e8a"] = {
+                    "mode": "v3a_explicit",
+                    "rule_version": "e8a_v3a",
+                    "placement": "inline",
+                    "scope": "answered_direct_text_reads_only",
+                    "e6_subject": "delivered_subject_once",
+                    "table_reconstruction": True,
+                    "dollar_anchor_inheritance": False,
+                }
+                requirements.append("verified_reader_visible_prompt_and_evidence_hashes")
+            elif self.e8a == "v3b_bracket_dollar":
+                policies["e8a"] = {
+                    "mode": "v3b_bracket_dollar",
+                    "rule_version": "e8a_v3b",
+                    "placement": "inline",
+                    "scope": "answered_direct_text_reads_only",
+                    "e6_subject": "delivered_subject_once",
+                    "table_reconstruction": True,
+                    "dollar_anchor_inheritance": True,
                 }
                 requirements.append("verified_reader_visible_prompt_and_evidence_hashes")
         return {

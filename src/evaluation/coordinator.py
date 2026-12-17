@@ -521,7 +521,7 @@ def run_experiment(
                 observations: list[Observation] = []
                 completion_payload: dict[str, Any] | None = None
 
-                if config.e8a == "deterministic_complete":
+                if config.e8a != "off":
                     # 1. Preserve initial E1 observation on original reader answer (non-mutating).
                     initial_e1_raw: dict[str, Any] | None = None
                     if reader_result.answer is not None and reader_result.answer_status != "NOT_COVERED":
@@ -561,6 +561,7 @@ def run_experiment(
                             final_answer_source=final_source,
                             calculation_status=calc_result.calculation_status,
                             enabled=True,
+                            variant=config.e8a,
                         )
                     except PromptIntegrityError as error:
                         stage_timings["complete_e8a"] = round(perf_counter() - t_e8a, 6)

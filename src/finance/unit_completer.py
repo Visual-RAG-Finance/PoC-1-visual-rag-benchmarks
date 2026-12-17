@@ -28,6 +28,12 @@ from decimal import Decimal
 from time import perf_counter
 from typing import Any
 
+from src.finance.table_reconstructor import (
+    ReconstructedEntry,
+    ReconstructorHelpers,
+    reconstruct_page_entries,
+    resolve_bracketed_dollar_anchors,
+)
 from src.finance.types import (
     EvidenceRef,
     extract_numeric_mentions,
@@ -37,6 +43,13 @@ from src.finance.types import (
 from src.finance.validator import ValidationReport, validate_financial_answer
 
 E8A_RULE_VERSION = "e8a_v1"
+E8A_V3A_RULE_VERSION = "e8a_v3a"
+E8A_V3B_RULE_VERSION = "e8a_v3b"
+E8A_VARIANT_TO_RULE_VERSION: dict[str, str] = {
+    "deterministic_complete": E8A_RULE_VERSION,
+    "v3a_explicit": E8A_V3A_RULE_VERSION,
+    "v3b_bracket_dollar": E8A_V3B_RULE_VERSION,
+}
 
 # Active ISO 4217 three-letter alphabetic currency codes (standard international reference).
 ISO_4217_ACTIVE_CODES: frozenset[str] = frozenset(
@@ -424,6 +437,17 @@ class FieldDecision:
     scale_source_offsets: list[int] | None = None
     remaining_currency_omission: bool = False
     remaining_scale_omission: bool = False
+    label_span: str | None = None
+    label_offsets: list[int] | None = None
+    amount_span: str | None = None
+    amount_offsets: list[int] | None = None
+    period_span: str | None = None
+    period_offsets: list[int] | None = None
+    currency_inheritance_mode: str | None = None
+    anchor_above_span: str | None = None
+    anchor_above_offsets: list[int] | None = None
+    anchor_below_span: str | None = None
+    anchor_below_offsets: list[int] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -1457,7 +1481,7 @@ def _verify_unit_traceability(
     decisions: list[FieldDecision],
     verified_pages: dict[str, VerifiedEvidencePage],
 ) -> list[str]:
-    """Verify every applied currency and scale maps to a verbatim slice in its cited page."""
+    """Verify every applied unit and recorded span maps verbatim to its cited page."""
     errors: list[str] = []
     for d in decisions:
         if d.decision != "applied":
@@ -1472,6 +1496,20 @@ def _verify_unit_traceability(
         es, ee = d.evidence_offsets
         if not (0 <= es < ee <= len(body)):
             errors.append(f"traceability_invariant_failed:invalid_value_offsets:{d.field_id}")
+
+        for span_name, span_val, span_off in (
+            ("label", d.label_span, d.label_offsets),
+            ("amount", d.amount_span, d.amount_offsets),
+            ("period", d.period_span, d.period_offsets),
+        ):
+            if span_val is not None:
+                if not span_off or len(span_off) != 2:
+                    errors.append(f"traceability_invariant_failed:missing_{span_name}_offsets:{d.field_id}")
+                else:
+                    xs, xe = span_off
+                    if not (0 <= xs < xe <= len(body)) or body[xs:xe] != span_val:
+                        errors.append(f"traceability_invariant_failed:{span_name}_slice_mismatch:{d.field_id}")
+
         if d.added_currency is not None:
             if not d.currency_source_span or not d.currency_source_offsets or len(d.currency_source_offsets) != 2:
                 errors.append(f"traceability_invariant_failed:missing_currency_span:{d.field_id}")
@@ -1483,6 +1521,37 @@ def _verify_unit_traceability(
                     span_toks = {tok for tok, _ in _extract_local_currencies(d.currency_source_span)}
                     if d.added_currency not in span_toks:
                         errors.append(f"traceability_invariant_failed:currency_not_in_span:{d.field_id}")
+
+        if d.currency_inheritance_mode == "bracket_dollar_anchors":
+            if d.added_currency != "$":
+                errors.append(f"traceability_invariant_failed:anchor_non_dollar_currency:{d.field_id}")
+            if (
+                not d.anchor_above_span
+                or not d.anchor_above_offsets
+                or len(d.anchor_above_offsets) != 2
+                or not d.anchor_below_span
+                or not d.anchor_below_offsets
+                or len(d.anchor_below_offsets) != 2
+            ):
+                errors.append(f"traceability_invariant_failed:missing_bracket_anchors:{d.field_id}")
+            else:
+                as0, as1 = d.anchor_above_offsets
+                bs0, bs1 = d.anchor_below_offsets
+                if not (0 <= as0 < as1 <= len(body)) or body[as0:as1] != d.anchor_above_span:
+                    errors.append(f"traceability_invariant_failed:anchor_above_slice_mismatch:{d.field_id}")
+                elif "$" not in {tok for tok, _ in _extract_local_currencies(d.anchor_above_span)}:
+                    errors.append(f"traceability_invariant_failed:anchor_above_missing_dollar:{d.field_id}")
+                if not (0 <= bs0 < bs1 <= len(body)) or body[bs0:bs1] != d.anchor_below_span:
+                    errors.append(f"traceability_invariant_failed:anchor_below_slice_mismatch:{d.field_id}")
+                elif "$" not in {tok for tok, _ in _extract_local_currencies(d.anchor_below_span)}:
+                    errors.append(f"traceability_invariant_failed:anchor_below_missing_dollar:{d.field_id}")
+                if (0 <= es < len(body)) and (0 <= as0 < len(body)) and (0 <= bs0 < len(body)):
+                    line_a = body[:as0].count("\n")
+                    line_t = body[:es].count("\n")
+                    line_b = body[:bs0].count("\n")
+                    if len({line_a, line_t, line_b}) != 3 or not (line_a < line_t < line_b):
+                        errors.append(f"traceability_invariant_failed:anchor_row_order_invalid:{d.field_id}")
+
         if d.added_scale is not None:
             if not d.scale_source_span or not d.scale_source_offsets or len(d.scale_source_offsets) != 2:
                 errors.append(f"traceability_invariant_failed:missing_scale_span:{d.field_id}")
@@ -1495,6 +1564,28 @@ def _verify_unit_traceability(
                     if d.added_scale not in span_scls:
                         errors.append(f"traceability_invariant_failed:scale_not_in_span:{d.field_id}")
     return errors
+
+
+def _build_reconstructor_helpers() -> ReconstructorHelpers:
+    return ReconstructorHelpers(
+        extract_local_currencies=_extract_local_currencies,
+        resolve_unique_currency=_resolve_unique_currency,
+        extract_local_scales=_extract_local_scales,
+        extract_label_tokens=_extract_label_tokens,
+        is_noisy_ocr_line=_is_noisy_ocr_line,
+        is_governing_unit_header=_is_governing_unit_header,
+        classify_row_or_context=_classify_row_or_context,
+        mask_date_days=_mask_date_days,
+        split_md_cells_with_offsets=_split_md_cells_with_offsets,
+        standalone_unit_header_token_re=_STANDALONE_UNIT_HEADER_TOKEN_RE,
+        exception_per_share_re=_EXCEPTION_PER_SHARE_RE,
+        exception_share_count_re=_EXCEPTION_SHARE_COUNT_RE,
+        exception_percent_ratio_re=_EXCEPTION_PERCENT_RATIO_RE,
+        per_share_context_re=_PER_SHARE_CONTEXT_RE,
+        count_label_re=_COUNT_LABEL_RE,
+        percent_or_bps_re=_PERCENT_OR_BPS_RE,
+        ratio_or_multiple_re=_RATIO_OR_MULTIPLE_RE,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1519,9 +1610,18 @@ def complete_financial_answer(
     final_answer_source: str = "reader",
     calculation_status: str = "disabled",
     enabled: bool = True,
+    variant: str = "deterministic_complete",
     _recursion_guard: bool = False,
 ) -> CompletionResult:
     """Deterministically complete missing inline currency/scale on direct text answers."""
+    if variant not in E8A_VARIANT_TO_RULE_VERSION:
+        raise ValueError(
+            f"Unknown E8a variant {variant!r}; expected one of {tuple(E8A_VARIANT_TO_RULE_VERSION)}."
+        )
+    active_rule_version = E8A_VARIANT_TO_RULE_VERSION[variant]
+    use_v3_table = variant in ("v3a_explicit", "v3b_bracket_dollar")
+    allow_bracket_dollar = variant == "v3b_bracket_dollar"
+
     t0 = perf_counter()
     clean_cited = list(dict.fromkeys(str(cid) for cid in cited_ids if str(cid).strip()))
     preserved_citations = [dict(c) for c in citations]
@@ -1535,7 +1635,7 @@ def complete_financial_answer(
         fb = flags_before or []
         return CompletionResult(
             enabled=enabled,
-            rule_version=E8A_RULE_VERSION,
+            rule_version=active_rule_version,
             execution_status="skipped" if not enabled else "ok",
             completion_status="disabled" if not enabled else status,
             eligibility_reason=reason,
@@ -1617,13 +1717,37 @@ def complete_financial_answer(
 
     # Parse ONLY cited reader-visible pages up front so we can also detect currencies
     # outside frozen E1's vocabulary (e.g. CHF, CAD, SGD, S$) without modifying E1.
-    cited_entries: list[_EvidenceEntry] = []
-    for cid in clean_cited:
-        cited_entries.extend(_extract_evidence_entries(verified_pages[cid]))
+    cited_entries: list[_EvidenceEntry | ReconstructedEntry] = []
+    v3_entries_by_page: dict[str, list[ReconstructedEntry]] = {}
+    if use_v3_table:
+        rec_helpers = _build_reconstructor_helpers()
+        for cid in clean_cited:
+            vp = verified_pages[cid]
+            page_recs = reconstruct_page_entries(
+                evidence_id=vp.evidence_id,
+                route_hint=vp.route_hint,
+                body=vp.body,
+                usable_text=vp.usable_text,
+                helpers=rec_helpers,
+            )
+            v3_entries_by_page[cid] = page_recs
+            cited_entries.extend(page_recs)
+    else:
+        for cid in clean_cited:
+            cited_entries.extend(_extract_evidence_entries(verified_pages[cid]))
 
     has_non_frozen_e1_governing_currency = any(
         e.has_governing_unit_source
         and any(tok not in _FROZEN_E1_CURRENCY_TOKENS for tok, _ in e.currencies)
+        for e in cited_entries
+    )
+    has_v3_table_currency_evidence = use_v3_table and any(
+        (e.has_governing_unit_source and bool(e.currencies))
+        or bool(getattr(e, "explicit_cell_currencies", ()))
+        for e in cited_entries
+    )
+    has_v3_table_scale_evidence = use_v3_table and any(
+        e.has_governing_unit_source and bool(e.scales)
         for e in cited_entries
     )
     answer_fields = _extract_answer_fields(answer, question)
@@ -1631,21 +1755,42 @@ def complete_financial_answer(
         af.quantity_class in ("monetary", "per_share") and not af.has_currency
         for af in answer_fields
     )
-    local_non_e1_cur_trigger = (
-        has_non_frozen_e1_governing_currency
-        and has_bare_monetary_field
-        and bool(_MONETARY_QUESTION_HINT_RE.search(question))
+    has_bare_scale_field = any(
+        af.quantity_class == "monetary" and not af.has_scale
+        for af in answer_fields
+    )
+    q_has_monetary_hint = bool(_MONETARY_QUESTION_HINT_RE.search(question))
+    q_is_non_monetary = bool(
+        re.search(
+            r"\b(?:how\s+many|number\s+of|count\s+of|stock\s+code|ticker|percentage|margin|ratio|multiple)\b",
+            question,
+            re.IGNORECASE,
+        )
+    )
+    local_cur_trigger = (
+        has_bare_monetary_field
+        and (
+            (has_non_frozen_e1_governing_currency and q_has_monetary_hint)
+            or (has_v3_table_currency_evidence and not q_is_non_monetary)
+        )
+    )
+    local_scl_trigger = (
+        has_v3_table_scale_evidence
+        and has_bare_scale_field
+        and not q_is_non_monetary
     )
 
-    need_currency_trigger = ("MISSING_CURRENCY" in before_codes) or local_non_e1_cur_trigger
-    need_scale_trigger = "MISSING_SCALE" in before_codes
+    need_currency_trigger = ("MISSING_CURRENCY" in before_codes) or local_cur_trigger
+    need_scale_trigger = ("MISSING_SCALE" in before_codes) or local_scl_trigger
     activation_sources: list[str] = []
     if "MISSING_CURRENCY" in before_codes:
         activation_sources.append("e1_missing_currency")
     if "MISSING_SCALE" in before_codes:
         activation_sources.append("e1_missing_scale")
-    if local_non_e1_cur_trigger and "MISSING_CURRENCY" not in before_codes:
+    if local_cur_trigger and "MISSING_CURRENCY" not in before_codes:
         activation_sources.append("local_currency_detector")
+    if local_scl_trigger and "MISSING_SCALE" not in before_codes:
+        activation_sources.append("local_scale_detector")
 
     if not activation_sources:
         return _passthrough("no_missing_currency_or_scale", flags_before=flags_before)
@@ -1787,8 +1932,40 @@ def complete_financial_answer(
             )
             continue
 
-        # 2. Period column narrowing (strict when field has prior VALUE_CONTEXT_MISMATCH)
+        # 2. Period column narrowing (strict when field has prior VALUE_CONTEXT_MISMATCH
+        #    or when V3 table reconstruction detected uncertain alignment).
         candidates = val_matches
+        if use_v3_table:
+            aligned_vals = [e for e in candidates if not getattr(e, "alignment_uncertain", False)]
+            if not aligned_vals:
+                field_decisions.append(
+                    FieldDecision(
+                        field_id=af.field_id,
+                        numeric_raw=af.numeric_raw,
+                        quantity_class=af.quantity_class,
+                        before=af.numeric_raw,
+                        after=af.numeric_raw,
+                        answer_span=[af.start, af.end],
+                        currency_missing_detected=cur_missing,
+                        scale_missing_detected=scl_missing,
+                        currency_decision="skipped" if cur_missing else "not_needed",
+                        scale_decision="skipped" if scl_missing else "not_needed",
+                        added_currency=None,
+                        added_scale=None,
+                        decision="skipped",
+                        reason="uncertain_table_column_alignment",
+                        evidence_id=candidates[0].evidence_id,
+                        evidence_span=candidates[0].evidence_span,
+                        evidence_offsets=list(candidates[0].evidence_offsets),
+                        header_span=candidates[0].header_span,
+                        header_offsets=list(candidates[0].header_offsets) if candidates[0].header_offsets else None,
+                        remaining_currency_omission=cur_missing,
+                        remaining_scale_omission=scl_missing,
+                    )
+                )
+                continue
+            candidates = aligned_vals
+
         if af.periods:
             p_matches = [
                 e for e in candidates if e.periods and set(e.periods).intersection(af.periods)
@@ -1826,6 +2003,51 @@ def complete_financial_answer(
                 )
             )
             continue
+
+        # 2b. Subcolumn disambiguation in V3 (skip competing subcolumns when unnamed)
+        if use_v3_table and len(candidates) > 1:
+            subcol_sets = {getattr(e, "subcolumn_tokens", frozenset()) for e in candidates}
+            non_empty_subcols = {s for s in subcol_sets if s}
+            if len(non_empty_subcols) > 1:
+                sub_claim = [
+                    e for e in candidates
+                    if getattr(e, "subcolumn_tokens", frozenset()) & af.label_tokens
+                ]
+                sub_q = [
+                    e for e in candidates
+                    if getattr(e, "subcolumn_tokens", frozenset()) & q_label_tokens
+                ]
+                if sub_claim:
+                    candidates = sub_claim
+                elif sub_q:
+                    candidates = sub_q
+                else:
+                    field_decisions.append(
+                        FieldDecision(
+                            field_id=af.field_id,
+                            numeric_raw=af.numeric_raw,
+                            quantity_class=af.quantity_class,
+                            before=af.numeric_raw,
+                            after=af.numeric_raw,
+                            answer_span=[af.start, af.end],
+                            currency_missing_detected=cur_missing,
+                            scale_missing_detected=scl_missing,
+                            currency_decision="skipped" if cur_missing else "not_needed",
+                            scale_decision="skipped" if scl_missing else "not_needed",
+                            added_currency=None,
+                            added_scale=None,
+                            decision="skipped",
+                            reason="ambiguous_competing_subcolumns",
+                            evidence_id=candidates[0].evidence_id,
+                            evidence_span=candidates[0].evidence_span,
+                            evidence_offsets=list(candidates[0].evidence_offsets),
+                            header_span=candidates[0].header_span,
+                            header_offsets=list(candidates[0].header_offsets) if candidates[0].header_offsets else None,
+                            remaining_currency_omission=cur_missing,
+                            remaining_scale_omission=scl_missing,
+                        )
+                    )
+                    continue
 
         # 3. Label overlap narrowing (claim labels first, then question labels)
         if len(candidates) > 1 and af.label_tokens:
@@ -1994,7 +2216,19 @@ def complete_financial_answer(
         if effective_qclass == "per_share":
             scl_missing = False
 
-        if not any(e.has_governing_unit_source for e in candidates):
+        # V3-B ONLY: check strict bracketed literal '$' anchor eligibility when explicit currency is absent
+        bracket_anchors: tuple[tuple[str, tuple[int, int]], tuple[str, tuple[int, int]]] | None = None
+        if (
+            allow_bracket_dollar
+            and cur_missing
+            and len(candidates) == 1
+            and isinstance(candidates[0], ReconstructedEntry)
+            and not candidates[0].currencies
+        ):
+            page_recs = v3_entries_by_page.get(candidates[0].evidence_id, [])
+            bracket_anchors = resolve_bracketed_dollar_anchors(candidates[0], page_recs)
+
+        if not any(e.has_governing_unit_source for e in candidates) and bracket_anchors is None:
             field_decisions.append(
                 FieldDecision(
                     field_id=af.field_id,
@@ -2063,16 +2297,43 @@ def complete_financial_answer(
         add_cur: str | None = None
         cur_dec = "not_needed"
         cur_skip_reason: str | None = None
+        cur_inh_mode: str | None = None
+        anchor_above_span: str | None = None
+        anchor_above_offsets: list[int] | None = None
+        anchor_below_span: str | None = None
+        anchor_below_offsets: list[int] | None = None
+        eff_cur_src_span: str | None = None
+        eff_cur_src_off: list[int] | None = None
+
+        primary = candidates[0]
         if cur_missing:
             if cur_conflict:
                 cur_dec = "skipped"
                 cur_skip_reason = "conflicting_currencies_in_evidence"
-            elif resolved_cur is None:
-                cur_dec = "skipped"
-                cur_skip_reason = "no_governing_currency_in_evidence"
-            else:
+            elif resolved_cur is not None:
                 add_cur = resolved_cur
                 cur_dec = "applied"
+                cur_inh_mode = "explicit"
+                eff_cur_src_span = primary.currency_source_span
+                eff_cur_src_off = (
+                    list(primary.currency_source_offsets)
+                    if primary.currency_source_offsets is not None
+                    else None
+                )
+            elif bracket_anchors is not None:
+                (a_span, a_off), (b_span, b_off) = bracket_anchors
+                add_cur = "$"
+                cur_dec = "applied"
+                cur_inh_mode = "bracket_dollar_anchors"
+                eff_cur_src_span = a_span
+                eff_cur_src_off = list(a_off)
+                anchor_above_span = a_span
+                anchor_above_offsets = list(a_off)
+                anchor_below_span = b_span
+                anchor_below_offsets = list(b_off)
+            else:
+                cur_dec = "skipped"
+                cur_skip_reason = "no_governing_currency_in_evidence"
 
         add_scl: str | None = None
         scl_dec = "not_needed"
@@ -2088,7 +2349,13 @@ def complete_financial_answer(
                 add_scl = all_scales[0]
                 scl_dec = "applied"
 
-        primary = candidates[0]
+        prim_label_span = getattr(primary, "label_span", None)
+        prim_label_off = getattr(primary, "label_offsets", None)
+        prim_amt_span = getattr(primary, "amount_span", None)
+        prim_amt_off = getattr(primary, "amount_offsets", None)
+        prim_per_span = getattr(primary, "period_span", None)
+        prim_per_off = getattr(primary, "period_offsets", None)
+
         if add_cur is None and add_scl is None:
             skip_reasons = [r for r in (cur_skip_reason, scl_skip_reason) if r]
             field_decisions.append(
@@ -2114,6 +2381,12 @@ def complete_financial_answer(
                     header_offsets=list(primary.header_offsets) if primary.header_offsets else None,
                     remaining_currency_omission=cur_missing,
                     remaining_scale_omission=scl_missing,
+                    label_span=prim_label_span,
+                    label_offsets=list(prim_label_off) if prim_label_off else None,
+                    amount_span=prim_amt_span,
+                    amount_offsets=list(prim_amt_off) if prim_amt_off else None,
+                    period_span=prim_per_span,
+                    period_offsets=list(prim_per_off) if prim_per_off else None,
                 )
             )
             continue
@@ -2160,6 +2433,11 @@ def complete_financial_answer(
         if add_scl is not None:
             targeted_scale_tokens.append(add_scl)
 
+        edit_reason = (
+            "bracket_dollar_anchors_resolved"
+            if cur_inh_mode == "bracket_dollar_anchors"
+            else "governed_unit_resolved"
+        )
         fd = FieldDecision(
             field_id=af.field_id,
             numeric_raw=af.numeric_raw,
@@ -2174,18 +2452,18 @@ def complete_financial_answer(
             added_currency=add_cur,
             added_scale=add_scl,
             decision="applied",
-            reason="governed_unit_resolved",
+            reason=edit_reason,
             evidence_id=primary.evidence_id,
             evidence_span=primary.evidence_span,
             evidence_offsets=list(primary.evidence_offsets),
-            header_span=primary.header_span,
-            header_offsets=list(primary.header_offsets) if primary.header_offsets else None,
-            currency_source_span=primary.currency_source_span if add_cur is not None else None,
-            currency_source_offsets=(
-                list(primary.currency_source_offsets)
-                if (add_cur is not None and primary.currency_source_offsets is not None)
-                else None
+            header_span=primary.header_span or eff_cur_src_span,
+            header_offsets=(
+                list(primary.header_offsets)
+                if primary.header_offsets
+                else (list(eff_cur_src_off) if eff_cur_src_off else None)
             ),
+            currency_source_span=eff_cur_src_span if add_cur is not None else None,
+            currency_source_offsets=eff_cur_src_off if add_cur is not None else None,
             scale_source_span=primary.scale_source_span if add_scl is not None else None,
             scale_source_offsets=(
                 list(primary.scale_source_offsets)
@@ -2194,6 +2472,17 @@ def complete_financial_answer(
             ),
             remaining_currency_omission=bool(cur_missing and add_cur is None),
             remaining_scale_omission=bool(scl_missing and add_scl is None),
+            label_span=prim_label_span,
+            label_offsets=list(prim_label_off) if prim_label_off else None,
+            amount_span=prim_amt_span,
+            amount_offsets=list(prim_amt_off) if prim_amt_off else None,
+            period_span=prim_per_span,
+            period_offsets=list(prim_per_off) if prim_per_off else None,
+            currency_inheritance_mode=cur_inh_mode,
+            anchor_above_span=anchor_above_span,
+            anchor_above_offsets=anchor_above_offsets,
+            anchor_below_span=anchor_below_span,
+            anchor_below_offsets=anchor_below_offsets,
         )
         field_decisions.append(fd)
         proposed_edits.append((af.start, af.end, formatted, fd, af.abs_decimal))
@@ -2204,7 +2493,7 @@ def complete_financial_answer(
         rem_scl = sum(1 for d in field_decisions if d.remaining_scale_omission)
         return CompletionResult(
             enabled=True,
-            rule_version=E8A_RULE_VERSION,
+            rule_version=active_rule_version,
             execution_status="ok",
             completion_status="skipped" if any_skipped else "pass_through",
             eligibility_reason="no_safe_field_edits" if any_skipped else "no_eligible_omissions",
@@ -2342,6 +2631,7 @@ def complete_financial_answer(
             final_answer_source=final_answer_source,
             calculation_status=calculation_status,
             enabled=True,
+            variant=variant,
             _recursion_guard=True,
         )
         if second_pass.answer_changed:
@@ -2375,6 +2665,17 @@ def complete_financial_answer(
                 scale_source_offsets=d.scale_source_offsets,
                 remaining_currency_omission=d.currency_missing_detected,
                 remaining_scale_omission=d.scale_missing_detected,
+                label_span=d.label_span,
+                label_offsets=d.label_offsets,
+                amount_span=d.amount_span,
+                amount_offsets=d.amount_offsets,
+                period_span=d.period_span,
+                period_offsets=d.period_offsets,
+                currency_inheritance_mode=None,
+                anchor_above_span=None,
+                anchor_above_offsets=None,
+                anchor_below_span=None,
+                anchor_below_offsets=None,
             )
             for d in field_decisions
         ]
@@ -2382,7 +2683,7 @@ def complete_financial_answer(
         rem_scl_rej = sum(1 for d in rejected_decisions if d.remaining_scale_omission)
         return CompletionResult(
             enabled=True,
-            rule_version=E8A_RULE_VERSION,
+            rule_version=active_rule_version,
             execution_status="ok",
             completion_status="rejected",
             eligibility_reason="edit_rejected_safety_invariant",
@@ -2415,7 +2716,7 @@ def complete_financial_answer(
     final_status = "partial" if has_unresolved else "applied"
     return CompletionResult(
         enabled=True,
-        rule_version=E8A_RULE_VERSION,
+        rule_version=active_rule_version,
         execution_status="ok",
         completion_status=final_status,
         eligibility_reason="eligible_direct_text_read",
