@@ -312,7 +312,7 @@ def test_benchmark_entrypoint_paths_exist():
     assert len(list(CASES_DIR.glob("*-case.json"))) == 8
 
 
-def test_post_chat_uses_900s_socket_timeout(monkeypatch):
+def test_post_chat_uses_1800s_socket_timeout(monkeypatch):
     import io
     from src.retrieval import page_retrieval
 
@@ -340,4 +340,4 @@ def test_post_chat_uses_900s_socket_timeout(monkeypatch):
     reply = page_retrieval.post_chat({"model": "qwen3:4b", "messages": []})
     assert reply == {"message": {"content": "ok"}}
     assert captured["url"] == "http://127.0.0.1:11434/api/chat"
-    assert captured["timeout"] == 900
+    assert captured["timeout"] == 1800
