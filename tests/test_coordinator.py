@@ -2200,3 +2200,458 @@ def test_live_reader_shape_nonstandard_not_covered_and_invalid_citation(
     assert q2["reader_result"]["answer"] is None
     assert q2["reader_result"]["evidence_ids"] == []
     assert q2["reader_result"]["citations"] == []
+
+
+def test_e3b_cache_isolation_warm_hits_and_provenance_invalidation(tmp_path):
+    from src.evaluation.coordinator_adapters import extract_pages_docling_tesseract_ocr
+
+    input_dir, manifest_path, _manifest_sha = _make_external_pack(
+        tmp_path,
+        pages_by_doc={"doc1": ["Digital revenue table 120", ""]},
+        questions=[{"id": "Q01", "question": "What is revenue?"}],
+    )
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    ocr_sha = _mock_ocr_sha(input_dir)
+    shared_cache = tmp_path / "shared_cache"
+
+    native_calls: list[int] = []
+    ocr_calls: list[int] = []
+    state = {"tesseract_version": "tesseract 5.4.0", "ocr_sha": ocr_sha, "docling_version": "2.156.0"}
+
+    def fake_native_converter(_artifacts: Path | None = None) -> tuple[Any, str]:
+        return object(), state["docling_version"]
+
+    def fake_native_extractor(pdf_path: Path, page_number: int, **kwargs: Any) -> dict[str, Any]:
+        native_calls.append(page_number)
+        text = "| Metric | 2024 |\n| --- | --- |\n| Revenue | 120 |" if page_number == 1 else "<!-- image -->"
+        return {
+            "extractor": "docling_tableformer_accurate",
+            "text": text,
+            "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+            "seconds": 0.01,
+            "docling_version": state["docling_version"],
+            "tableformer_mode": "accurate",
+            "device": "cpu",
+        }
+
+    def fake_ocr_converter(*args: Any, **kwargs: Any) -> tuple[Any, str, dict[str, Any]]:
+        return (
+            object(),
+            state["docling_version"],
+            {
+                "engine": "tesseract_cli",
+                "tesseract_cmd": "tesseract",
+                "tesseract_version": state["tesseract_version"],
+                "lang": ["eng"],
+                "mode": "default",
+                "scale": 3.0,
+                "dpi": 216,
+                "tessdata_dir": str(input_dir / "tessdata"),
+                "traineddata_path": str(input_dir / "tessdata" / "eng.traineddata"),
+                "traineddata_sha256": state["ocr_sha"],
+            },
+        )
+
+    def fake_ocr_extractor(pdf_path: Path, page_number: int, **kwargs: Any) -> dict[str, Any]:
+        ocr_calls.append(page_number)
+        if page_number == 1:
+            text = "| Metric | 2024 |\n| --- | --- |\n| Revenue | 120 |"
+            ocr_invoked, ocr_cells, nums = False, 0, 1
+        else:
+            text = "| Item | 2024 |\n| --- | --- |\n| Scanned Cash | 450 |"
+            ocr_invoked, ocr_cells, nums = True, 4, 1
+        return {
+            "extractor": "docling_tableformer_accurate_tesseract_ocr",
+            "text": text,
+            "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+            "seconds": 0.02,
+            "docling_version": state["docling_version"],
+            "tableformer_mode": "accurate",
+            "device": "cpu",
+            "do_ocr": True,
+            "ocr_engine": "tesseract_cli",
+            "ocr_lang": ["eng"],
+            "ocr_mode": "default",
+            "ocr_scale": 3.0,
+            "ocr_dpi": 216,
+            "tesseract_version": state["tesseract_version"],
+            "ocr_traineddata_sha256": state["ocr_sha"],
+            "ocr_invoked": ocr_invoked,
+            "ocr_cell_count": ocr_cells,
+            "total_cell_count": ocr_cells + 1,
+            "numeric_token_count": nums,
+        }
+
+    # Populate native_docling and docling_tesseract_ocr into the exact SAME cache_dir.
+    native_pages, native_meta = extract_pages_docling(
+        manifest["documents"],
+        input_dir,
+        cache_dir=shared_cache,
+        converter_factory=fake_native_converter,
+        page_extractor=fake_native_extractor,
+    )
+    ocr_pages, ocr_meta = extract_pages_docling_tesseract_ocr(
+        manifest["documents"],
+        input_dir,
+        cache_dir=shared_cache,
+        expected_ocr_sha256=ocr_sha,
+        converter_factory=fake_ocr_converter,
+        page_extractor=fake_ocr_extractor,
+    )
+    cache_files = sorted(p.name for p in shared_cache.glob("*.json"))
+    assert len(cache_files) == 2
+    assert native_calls == [1, 2]
+    assert ocr_calls == [1, 2]
+    assert native_pages[1].usable_text is False
+    assert ocr_pages[1].usable_text is True
+    assert ocr_meta["do_ocr"] is True
+    assert ocr_meta["ocr_invoked_page_count"] == 1
+    assert ocr_meta["usable_pages"] == 2
+    assert ocr_meta["empty_or_placeholder_pages"] == []
+    assert native_meta["cache_misses"] == 2
+    assert ocr_meta["cache_misses"] == 2
+
+    # Warm re-reads hit their own caches without colliding or calling extractors.
+    native_warm, native_warm_meta = extract_pages_docling(
+        manifest["documents"],
+        input_dir,
+        cache_dir=shared_cache,
+        converter_factory=fake_native_converter,
+        page_extractor=fake_native_extractor,
+    )
+    ocr_warm, ocr_warm_meta = extract_pages_docling_tesseract_ocr(
+        manifest["documents"],
+        input_dir,
+        cache_dir=shared_cache,
+        expected_ocr_sha256=ocr_sha,
+        converter_factory=fake_ocr_converter,
+        page_extractor=fake_ocr_extractor,
+    )
+    assert native_warm_meta["cache_hits"] == 2 and native_warm_meta["cache_misses"] == 0
+    assert ocr_warm_meta["cache_hits"] == 2 and ocr_warm_meta["cache_misses"] == 0
+    assert native_warm[1].usable_text is False
+    assert ocr_warm[1].usable_text is True
+    assert len(native_calls) == 2 and len(ocr_calls) == 2
+
+    # Changing Tesseract version, traineddata hash, or Docling version invalidates E3b cache cleanly.
+    state["tesseract_version"] = "tesseract 5.5.0"
+    _pages_v2, meta_v2 = extract_pages_docling_tesseract_ocr(
+        manifest["documents"],
+        input_dir,
+        cache_dir=shared_cache,
+        expected_ocr_sha256=ocr_sha,
+        converter_factory=fake_ocr_converter,
+        page_extractor=fake_ocr_extractor,
+    )
+    assert meta_v2["cache_misses"] == 2 and meta_v2["cache_hits"] == 0
+
+    state["ocr_sha"] = "f" * 64
+    _pages_v3, meta_v3 = extract_pages_docling_tesseract_ocr(
+        manifest["documents"],
+        input_dir,
+        cache_dir=shared_cache,
+        expected_ocr_sha256=ocr_sha,
+        converter_factory=fake_ocr_converter,
+        page_extractor=fake_ocr_extractor,
+    )
+    assert meta_v3["cache_misses"] == 2 and meta_v3["cache_hits"] == 0
+
+    state["docling_version"] = "2.157.0"
+    _pages_v4, meta_v4 = extract_pages_docling_tesseract_ocr(
+        manifest["documents"],
+        input_dir,
+        cache_dir=shared_cache,
+        expected_ocr_sha256=ocr_sha,
+        converter_factory=fake_ocr_converter,
+        page_extractor=fake_ocr_extractor,
+    )
+    assert meta_v4["cache_misses"] == 2 and meta_v4["cache_hits"] == 0
+
+
+def test_e3b_coordinator_preflight_failure_and_end_to_end_formal_run(tmp_path):
+    input_dir, manifest_path, manifest_sha = _make_external_pack(
+        tmp_path,
+        pages_by_doc={"doc1": ["Digital revenue table 120", ""]},
+        questions=[{"id": "Q01", "question": "What is revenue?"}],
+    )
+    ocr_sha = _mock_ocr_sha(input_dir)
+    config = ExperimentConfig(
+        execution_path="coordinator",
+        reader="text",
+        e3="docling_tesseract_ocr",
+    )
+
+    # 1. Missing Tesseract CLI blocks preflight explicitly without falling back.
+    def missing_tesseract(*args: Any, **kwargs: Any) -> tuple[Any, str, dict[str, Any]]:
+        raise RuntimeError("Tesseract CLI executable 'tesseract' is missing from PATH.")
+
+    with pytest.raises(RuntimeError, match="Tesseract CLI"):
+        run_experiment(
+            config=config,
+            suite="external",
+            input_dir=input_dir,
+            manifest_path=manifest_path,
+            manifest_sha256=manifest_sha,
+            output_root=tmp_path / "out_fail",
+            cache_dir=tmp_path / "cache_fail",
+            deps=CoordinatorDependencies(
+                text_reader=_ok_text_reader,
+                docling_ocr_converter_factory=missing_tesseract,
+                expected_ocr_sha256=ocr_sha,
+                require_clean_git=False,
+            ),
+        )
+
+    # 2. Successful end-to-end formal run records E3b provenance and distinct config hash.
+    models_dir = tmp_path / "models"
+    models_dir.mkdir()
+    (models_dir / "tableformer_accurate.safetensors").write_bytes(b"mock-weights-v1")
+
+    def fake_ocr_converter(
+        artifacts_path: Path | None = None, *args: Any, **kwargs: Any
+    ) -> tuple[Any, str, dict[str, Any]]:
+        from src.finance.docling_compare import resolve_docling_artifacts_identity
+
+        art_id = resolve_docling_artifacts_identity(artifacts_path)
+        return (
+            object(),
+            "2.156.0",
+            {
+                "engine": "tesseract_cli",
+                "tesseract_cmd": "tesseract",
+                "tesseract_version": "tesseract 5.4.0",
+                "lang": ["eng"],
+                "mode": "default",
+                "scale": 3.0,
+                "dpi": 216,
+                "tessdata_dir": str(input_dir / "tessdata"),
+                "traineddata_path": str(input_dir / "tessdata" / "eng.traineddata"),
+                "traineddata_sha256": ocr_sha,
+                "docling_artifacts": art_id,
+                "docling_artifacts_sha256": art_id["sha256"],
+            },
+        )
+
+    def fake_ocr_extractor(pdf_path: Path, page_number: int, **kwargs: Any) -> dict[str, Any]:
+        text = "| Metric | 2024 |\n| --- | --- |\n| Revenue | 120 |" if page_number == 1 else "| Cash | 80 |"
+        return {
+            "extractor": "docling_tableformer_accurate_tesseract_ocr",
+            "text": text,
+            "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+            "seconds": 0.01,
+            "docling_version": "2.156.0",
+            "tableformer_mode": "accurate",
+            "device": "cpu",
+            "do_ocr": True,
+            "ocr_engine": "tesseract_cli",
+            "ocr_lang": ["eng"],
+            "ocr_mode": "default",
+            "ocr_scale": 3.0,
+            "ocr_dpi": 216,
+            "tesseract_version": "tesseract 5.4.0",
+            "ocr_traineddata_sha256": ocr_sha,
+            "ocr_invoked": page_number == 2,
+            "ocr_cell_count": 2 if page_number == 2 else 0,
+            "total_cell_count": 2,
+            "numeric_token_count": 1,
+        }
+
+    res = run_experiment(
+        config=config,
+        suite="external",
+        input_dir=input_dir,
+        manifest_path=manifest_path,
+        manifest_sha256=manifest_sha,
+        artifacts_path=models_dir,
+        output_root=tmp_path / "out_ok",
+        cache_dir=tmp_path / "cache_ok",
+        deps=CoordinatorDependencies(
+            text_reader=_ok_text_reader,
+            docling_ocr_converter_factory=fake_ocr_converter,
+            docling_ocr_page_extractor=fake_ocr_extractor,
+            expected_ocr_sha256=ocr_sha,
+            require_clean_git=False,
+        ),
+    )
+    assert res["exit_code"] == 0
+    run_json = json.loads((Path(res["run_dir"]) / "run.json").read_text(encoding="utf-8"))
+    assert run_json["extraction"]["extractor"] == "docling_tableformer_accurate_tesseract_ocr"
+    assert run_json["extraction"]["do_ocr"] is True
+    assert run_json["extraction"]["ocr_engine"] == "tesseract_cli"
+    assert run_json["extraction"]["tesseract_version"] == "tesseract 5.4.0"
+    assert run_json["extraction"]["ocr_lang"] == ["eng"]
+    assert run_json["extraction"]["ocr_invoked_page_count"] == 1
+    assert run_json["extraction"]["usable_pages"] == 2
+    assert run_json["extraction"]["docling_artifacts"]["fingerprint_kind"] == "sha256_tree_content_v1"
+    assert len(run_json["extraction"]["docling_artifacts_sha256"]) == 64
+    index_rec = json.loads(
+        (Path(res["run_dir"]) / "responses.jsonl").read_text(encoding="utf-8").splitlines()[0]
+    )
+    assert index_rec["extraction"]["docling_artifacts_sha256"] == run_json["extraction"]["docling_artifacts_sha256"]
+    assert run_json["configuration_sha256"] != ExperimentConfig(
+        execution_path="coordinator", reader="text", e3="native_docling"
+    ).record()["configuration_sha256"]
+
+    # 3. Formal failure handling: blocked reader preserves partial evidence and exits 1.
+    def blocked_reader(question: str, candidates: list[dict[str, Any]]) -> dict[str, Any]:
+        return {"model": "qwen3:4b", "prompt": question, "status": "blocked", "error": "timeout"}
+
+    blocked = run_experiment(
+        config=config,
+        suite="external",
+        input_dir=input_dir,
+        manifest_path=manifest_path,
+        manifest_sha256=manifest_sha,
+        artifacts_path=models_dir,
+        output_root=tmp_path / "out_blocked",
+        cache_dir=tmp_path / "cache_ok",
+        deps=CoordinatorDependencies(
+            text_reader=blocked_reader,
+            docling_ocr_converter_factory=fake_ocr_converter,
+            docling_ocr_page_extractor=fake_ocr_extractor,
+            expected_ocr_sha256=ocr_sha,
+            require_clean_git=False,
+        ),
+    )
+    assert blocked["exit_code"] == 1
+    blocked_run = json.loads((Path(blocked["run_dir"]) / "run.json").read_text(encoding="utf-8"))
+    assert blocked_run["blocked_case_id"] == "Q01"
+    assert blocked_run["exit_code"] == 1
+
+
+def test_e3b_cache_invalidates_when_docling_artifact_content_changes_at_same_path(tmp_path):
+    from src.evaluation.coordinator_adapters import extract_pages_docling_tesseract_ocr
+    from src.finance.docling_compare import resolve_docling_artifacts_identity
+
+    input_dir, manifest_path, _manifest_sha = _make_external_pack(
+        tmp_path,
+        pages_by_doc={"doc1": ["Digital revenue table 120", ""]},
+        questions=[{"id": "Q01", "question": "What is revenue?"}],
+    )
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    ocr_sha = _mock_ocr_sha(input_dir)
+    cache_dir = tmp_path / "e3b_cache"
+
+    artifacts_dir = tmp_path / "docling_models"
+    artifacts_dir.mkdir()
+    (artifacts_dir / "config.json").write_text('{"mode":"accurate"}', encoding="utf-8")
+    weights_file = artifacts_dir / "tableformer_accurate.safetensors"
+    weights_file.write_bytes(b"artifact-bytes-v1")
+
+    extractor_calls: list[int] = []
+
+    def fake_ocr_converter(
+        art_path: Path | None = None, *args: Any, **kwargs: Any
+    ) -> tuple[Any, str, dict[str, Any]]:
+        art_id = resolve_docling_artifacts_identity(art_path)
+        return (
+            object(),
+            "2.156.0",
+            {
+                "engine": "tesseract_cli",
+                "tesseract_cmd": "tesseract",
+                "tesseract_version": "tesseract 5.4.0",
+                "lang": ["eng"],
+                "mode": "default",
+                "scale": 3.0,
+                "dpi": 216,
+                "tessdata_dir": str(input_dir / "tessdata"),
+                "traineddata_path": str(input_dir / "tessdata" / "eng.traineddata"),
+                "traineddata_sha256": ocr_sha,
+                "docling_artifacts": art_id,
+                "docling_artifacts_sha256": art_id["sha256"],
+            },
+        )
+
+    def fake_ocr_extractor(pdf_path: Path, page_number: int, **kwargs: Any) -> dict[str, Any]:
+        extractor_calls.append(page_number)
+        text = "| Metric | 2024 |\n| --- | --- |\n| Revenue | 120 |" if page_number == 1 else "| Cash | 450 |"
+        return {
+            "extractor": "docling_tableformer_accurate_tesseract_ocr",
+            "text": text,
+            "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+            "seconds": 0.01,
+            "docling_version": "2.156.0",
+            "tableformer_mode": "accurate",
+            "device": "cpu",
+            "do_ocr": True,
+            "ocr_engine": "tesseract_cli",
+            "ocr_lang": ["eng"],
+            "ocr_mode": "default",
+            "ocr_scale": 3.0,
+            "ocr_dpi": 216,
+            "tesseract_version": "tesseract 5.4.0",
+            "ocr_traineddata_sha256": ocr_sha,
+            "ocr_invoked": page_number == 2,
+            "ocr_cell_count": 2 if page_number == 2 else 0,
+            "total_cell_count": 2,
+            "numeric_token_count": 1,
+        }
+
+    # 1. Cold extraction records content fingerprint for artifacts_dir.
+    _pages1, meta1 = extract_pages_docling_tesseract_ocr(
+        manifest["documents"],
+        input_dir,
+        cache_dir=cache_dir,
+        artifacts_path=artifacts_dir,
+        expected_ocr_sha256=ocr_sha,
+        converter_factory=fake_ocr_converter,
+        page_extractor=fake_ocr_extractor,
+    )
+    assert meta1["cache_misses"] == 2 and meta1["cache_hits"] == 0
+    assert meta1["docling_artifacts"]["fingerprint_kind"] == "sha256_tree_content_v1"
+    first_art_sha = meta1["docling_artifacts_sha256"]
+    assert len(extractor_calls) == 2
+
+    # 2. Identical inputs + identical artifacts reuse cache.
+    _pages2, meta2 = extract_pages_docling_tesseract_ocr(
+        manifest["documents"],
+        input_dir,
+        cache_dir=cache_dir,
+        artifacts_path=artifacts_dir,
+        expected_ocr_sha256=ocr_sha,
+        converter_factory=fake_ocr_converter,
+        page_extractor=fake_ocr_extractor,
+    )
+    assert meta2["cache_hits"] == 2 and meta2["cache_misses"] == 0
+    assert len(extractor_calls) == 2
+
+    # 3. Mutate 1 byte of the model artifact at the EXACT SAME path -> cache invalidates!
+    weights_file.write_bytes(b"artifact-bytes-v2")
+    _pages3, meta3 = extract_pages_docling_tesseract_ocr(
+        manifest["documents"],
+        input_dir,
+        cache_dir=cache_dir,
+        artifacts_path=artifacts_dir,
+        expected_ocr_sha256=ocr_sha,
+        converter_factory=fake_ocr_converter,
+        page_extractor=fake_ocr_extractor,
+    )
+    assert meta3["cache_misses"] == 2 and meta3["cache_hits"] == 0
+    assert meta3["docling_artifacts_sha256"] != first_art_sha
+    assert len(extractor_calls) == 4
+    assert len(list(cache_dir.glob("*.json"))) == 2
+
+    # 4. Re-running with the updated artifacts reuses the new cache cleanly.
+    _pages4, meta4 = extract_pages_docling_tesseract_ocr(
+        manifest["documents"],
+        input_dir,
+        cache_dir=cache_dir,
+        artifacts_path=artifacts_dir,
+        expected_ocr_sha256=ocr_sha,
+        converter_factory=fake_ocr_converter,
+        page_extractor=fake_ocr_extractor,
+    )
+    assert meta4["cache_hits"] == 2 and meta4["cache_misses"] == 0
+    assert len(extractor_calls) == 4
+
+
+def test_coordinator_cli_help_lists_e3b_and_tesseract_cmd():
+    proc = subprocess.run(
+        [sys.executable, "-m", "src.evaluation.coordinator", "--help"],
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0
+    assert "docling_tesseract_ocr" in proc.stdout
+    assert "--tesseract-cmd" in proc.stdout

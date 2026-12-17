@@ -22,7 +22,7 @@ _CHOICES = {
     "reader": ("legacy", "text", "image", "auto"),
     "e1": ("off", "observe"),
     "e2": ("off", "automatic"),
-    "e3": ("baseline", "native_docling"),
+    "e3": ("baseline", "native_docling", "docling_tesseract_ocr"),
     "e4": ("full_page", "crop_replacement"),
     "e5": ("off", "selective_text_first"),
     "e6": ("off", "observe"),
@@ -167,6 +167,20 @@ class ExperimentConfig:
             if self.e3 == "native_docling":
                 policies["e3_effect"] = "extraction_and_downstream_retrieval_and_qa"
                 requirements.append("verified_local_docling_artifacts")
+            elif self.e3 == "docling_tesseract_ocr":
+                policies["e3_effect"] = "extraction_and_downstream_retrieval_and_qa"
+                policies["e3_ocr"] = {
+                    "do_ocr": True,
+                    "engine": "tesseract_cli",
+                    "lang": ["eng"],
+                    "mode": "default",
+                    "scale": 3.0,
+                    "tableformer_mode": "accurate",
+                    "device": "cpu",
+                }
+                requirements.extend(
+                    ["verified_local_docling_artifacts", "verified_local_tesseract_ocr"]
+                )
             if self.e4 == "crop_replacement":
                 policies["e4"] = {
                     "mode": "replacement", "fallback": "full_page_with_reason",

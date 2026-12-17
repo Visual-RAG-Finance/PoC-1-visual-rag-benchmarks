@@ -5,7 +5,11 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
+import os
 import re
+import shutil
+import subprocess
 from decimal import Decimal
 from importlib.metadata import version
 from importlib.util import find_spec
@@ -13,7 +17,7 @@ from pathlib import Path
 from time import perf_counter
 from typing import Any
 
-from src.core.config import OCR_SHA256, sha256
+from src.core.config import OCR_SHA256, RESULTS_DIR, sha256
 from src.finance.types import (
     extract_currencies,
     extract_numeric_mentions,
@@ -26,6 +30,12 @@ BASELINE_OCR_WORD_THRESHOLD = 30
 BASELINE_OCR_LANGUAGE = "eng"
 BASELINE_OCR_DPI = 180
 BASELINE_OCR_FULL = True
+
+DOCLING_OCR_ENGINE = "tesseract_cli"
+DOCLING_OCR_LANG = ("eng",)
+DOCLING_OCR_MODE = "default"
+DOCLING_OCR_SCALE = 3.0
+DEFAULT_TESSERACT_CMD = "tesseract"
 
 _MD_SEPARATOR_RE = re.compile(r"^\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)+\|?$")
 _ALPHA_WORD_RE = re.compile(r"[A-Za-z]{2,}")
@@ -1042,6 +1052,374 @@ def extract_docling_page(
         "docling_version": docling_version or "unknown",
         "tableformer_mode": "accurate",
         "device": "cpu",
+    }
+
+
+def _find_tesseract_tsv_config(resolved_cmd: str) -> Path | None:
+    """Locate Tesseract's standard configs/tsv file from the installed binary layout."""
+    bin_path = Path(resolved_cmd).resolve()
+    candidates = [
+        bin_path.parent / "tessdata" / "configs" / "tsv",
+        bin_path.parent.parent / "share" / "tessdata" / "configs" / "tsv",
+    ]
+    env_prefix = os.environ.get("TESSDATA_PREFIX")
+    if env_prefix:
+        candidates.append(Path(env_prefix) / "configs" / "tsv")
+    if os.name != "nt":
+        candidates.extend(
+            [
+                Path("/usr/share/tesseract-ocr/5/tessdata/configs/tsv"),
+                Path("/usr/share/tesseract-ocr/4.00/tessdata/configs/tsv"),
+                Path("/usr/share/tessdata/configs/tsv"),
+            ]
+        )
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _prepare_cli_tessdata_dir(
+    ocr_info: dict[str, Any],
+    resolved_cmd: str,
+    *,
+    staging_root: Path | None = None,
+) -> tuple[str, str]:
+    """Ensure the tessdata directory handed to Tesseract CLI contains configs/tsv.
+
+    PyMuPDF-only ``<input_dir>/tessdata`` packs ship only ``eng.traineddata``.
+    Tesseract CLI ``stdout tsv`` silently exits 0 with empty stdout if
+    ``configs/tsv`` is missing. Never mutate ``input_dir/tessdata``; instead
+    stage a deterministic runtime directory pairing the verified
+    ``eng.traineddata`` with the installed Tesseract CLI's ``configs/tsv``.
+    """
+    source_dir = Path(ocr_info["tessdata_dir"]).resolve()
+    if (source_dir / "configs" / "tsv").is_file():
+        return str(source_dir), "direct"
+
+    tsv_config = _find_tesseract_tsv_config(resolved_cmd)
+    if tsv_config is None:
+        raise RuntimeError(
+            "Tesseract CLI TSV config file (configs/tsv) not found in "
+            f"{source_dir} or alongside {resolved_cmd}."
+        )
+
+    base_stage = staging_root or (RESULTS_DIR / "_cache" / "tesseract_cli_tessdata")
+    staged_dir = (base_stage / f"eng-{ocr_info['sha256'][:16]}").resolve()
+    (staged_dir / "configs").mkdir(parents=True, exist_ok=True)
+    staged_trained = staged_dir / f"{BASELINE_OCR_LANGUAGE}.traineddata"
+    if not staged_trained.is_file() or sha256(staged_trained) != ocr_info["sha256"]:
+        shutil.copy2(ocr_info["traineddata_path"], staged_trained)
+        if sha256(staged_trained) != ocr_info["sha256"]:
+            raise RuntimeError(f"Staged eng.traineddata checksum mismatch at {staged_trained}")
+    shutil.copy2(tsv_config, staged_dir / "configs" / "tsv")
+    return str(staged_dir), "staged_with_cli_tsv_config"
+
+
+def resolve_tesseract_cli(
+    tesseract_cmd: str = DEFAULT_TESSERACT_CMD,
+    *,
+    tessdata: Path | None = None,
+    input_dir: Path | None = None,
+    expected_ocr_sha256: str | None = OCR_SHA256,
+    staging_root: Path | None = None,
+) -> dict[str, Any]:
+    """Resolve and validate the Tesseract CLI binary and pinned eng.traineddata."""
+    cmd_text = (tesseract_cmd or "").strip()
+    if not cmd_text:
+        raise RuntimeError("Tesseract CLI command must not be empty.")
+
+    candidate_path = Path(cmd_text)
+    if any(sep in cmd_text for sep in ("/", "\\")) or candidate_path.is_file():
+        if not candidate_path.is_file():
+            raise RuntimeError(f"Tesseract CLI binary not found: {cmd_text}")
+        resolved_cmd = str(candidate_path.resolve())
+    else:
+        found = shutil.which(cmd_text)
+        if not found:
+            raise RuntimeError(
+                f"Tesseract CLI executable {cmd_text!r} is missing from PATH. "
+                "Install Tesseract OCR or pass --tesseract-cmd."
+            )
+        resolved_cmd = str(Path(found).resolve())
+
+    ver_proc = subprocess.run(
+        [resolved_cmd, "--version"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    ver_lines = [
+        line.strip()
+        for line in ((ver_proc.stdout or "") + "\n" + (ver_proc.stderr or "")).splitlines()
+        if line.strip()
+    ]
+    if ver_proc.returncode != 0 or not ver_lines:
+        raise RuntimeError(
+            f"tesseract --version failed (exit={ver_proc.returncode}): "
+            f"{(ver_proc.stderr or ver_proc.stdout or '').strip()}"
+        )
+    tesseract_version = ver_lines[0]
+
+    ocr_info = resolve_ocr_resources(
+        tessdata,
+        input_dir=input_dir,
+        expected_sha256=expected_ocr_sha256,
+    )
+    if ocr_info["status"] != "available":
+        raise RuntimeError(f"Tesseract OCR resources unavailable: {ocr_info['reason']}")
+
+    cli_tessdata_dir, tessdata_mode = _prepare_cli_tessdata_dir(
+        ocr_info,
+        resolved_cmd,
+        staging_root=staging_root,
+    )
+
+    langs_proc = subprocess.run(
+        [resolved_cmd, "--tessdata-dir", cli_tessdata_dir, "--list-langs"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    lang_output = (langs_proc.stdout or "") + "\n" + (langs_proc.stderr or "")
+    available_langs = {
+        line.strip()
+        for line in lang_output.splitlines()
+        if line.strip() and not line.strip().lower().startswith("list of available languages")
+    }
+    if langs_proc.returncode != 0 or BASELINE_OCR_LANGUAGE not in available_langs:
+        raise RuntimeError(
+            f"Tesseract --list-langs did not report required {BASELINE_OCR_LANGUAGE!r} "
+            f"language in {cli_tessdata_dir} (exit={langs_proc.returncode})."
+        )
+
+    return {
+        "engine": DOCLING_OCR_ENGINE,
+        "tesseract_cmd": resolved_cmd,
+        "tesseract_version": tesseract_version,
+        "lang": list(DOCLING_OCR_LANG),
+        "mode": DOCLING_OCR_MODE,
+        "scale": DOCLING_OCR_SCALE,
+        "dpi": int(round(72 * DOCLING_OCR_SCALE)),
+        "tessdata_dir": cli_tessdata_dir,
+        "source_tessdata_dir": ocr_info["tessdata_dir"],
+        "tessdata_mode": tessdata_mode,
+        "traineddata_path": ocr_info["traineddata_path"],
+        "traineddata_sha256": ocr_info["sha256"],
+    }
+
+
+def resolve_docling_artifacts_identity(artifacts_path: Path | None) -> dict[str, Any]:
+    """Compute a content-based identity for local Docling model artifacts."""
+    if artifacts_path is None:
+        return {
+            "source": "docling_default_cache",
+            "artifacts_path": None,
+            "fingerprint_kind": "unpinned_default_cache",
+            "sha256": "unpinned_default_cache",
+            "file_count": None,
+            "total_bytes": None,
+        }
+
+    root = artifacts_path.resolve()
+    if not root.exists() or not root.is_dir():
+        raise RuntimeError(f"Docling artifacts directory not found or invalid: {root}")
+
+    files: list[tuple[str, int, Path]] = []
+    for path in root.rglob("*"):
+        if not path.is_file():
+            continue
+        rel_parts = path.relative_to(root).parts
+        if ".cache" in rel_parts or ".locks" in rel_parts:
+            continue
+        files.append((path.relative_to(root).as_posix(), path.stat().st_size, path))
+
+    files.sort(key=lambda item: item[0])
+    if not files:
+        raise RuntimeError(f"Docling artifacts directory contains no model files: {root}")
+
+    tree_hash = hashlib.sha256()
+    total_bytes = 0
+    for rel, size, file_path in files:
+        with file_path.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        total_bytes += size
+        tree_hash.update(f"{rel}\0{size}\0{digest}\n".encode("utf-8"))
+
+    return {
+        "source": "explicit_artifacts_path",
+        "artifacts_path": str(root),
+        "fingerprint_kind": "sha256_tree_content_v1",
+        "sha256": tree_hash.hexdigest(),
+        "file_count": len(files),
+        "total_bytes": total_bytes,
+    }
+
+
+def build_docling_tesseract_ocr_converter(
+    artifacts_path: Path | None = None,
+    *,
+    tessdata: Path | None = None,
+    input_dir: Path | None = None,
+    expected_ocr_sha256: str | None = OCR_SHA256,
+    tesseract_cmd: str = DEFAULT_TESSERACT_CMD,
+) -> tuple[Any, str, dict[str, Any]]:
+    """Construct a CPU-only Docling TableFormer ACCURATE converter with Tesseract CLI OCR."""
+    if find_spec("docling") is None:
+        raise RuntimeError("Docling is missing. Install docling==2.156.0.")
+
+    artifacts_identity = resolve_docling_artifacts_identity(artifacts_path)
+    ocr_info = resolve_tesseract_cli(
+        tesseract_cmd=tesseract_cmd,
+        tessdata=tessdata,
+        input_dir=input_dir,
+        expected_ocr_sha256=expected_ocr_sha256,
+    )
+    ocr_info["docling_artifacts"] = artifacts_identity
+    ocr_info["docling_artifacts_sha256"] = artifacts_identity["sha256"]
+
+    from importlib import import_module
+
+    from docling.datamodel.accelerator_options import AcceleratorDevice, AcceleratorOptions
+    from docling.datamodel.base_models import InputFormat
+    from docling.document_converter import DocumentConverter, PdfFormatOption
+
+    try:
+        pipeline_options = import_module("docling.datamodel.pipeline_options")
+    except ImportError as exc:
+        raise RuntimeError(
+            f"Installed Docling version does not support pipeline_options: {exc}"
+        ) from exc
+
+    for attr in ("OcrMode", "PdfPipelineOptions", "TableFormerMode", "TesseractCliOcrOptions"):
+        if not hasattr(pipeline_options, attr):
+            raise RuntimeError(
+                f"Installed Docling version does not support {attr} required for Tesseract OCR."
+            )
+
+    ocr_options = pipeline_options.TesseractCliOcrOptions(
+        lang=list(DOCLING_OCR_LANG),
+        tesseract_cmd=ocr_info["tesseract_cmd"],
+        path=ocr_info["tessdata_dir"],
+        mode=pipeline_options.OcrMode.DEFAULT,
+        scale=DOCLING_OCR_SCALE,
+    )
+    options = pipeline_options.PdfPipelineOptions(
+        do_ocr=True,
+        ocr_options=ocr_options,
+        do_table_structure=True,
+    )
+    options.accelerator_options = AcceleratorOptions(device=AcceleratorDevice.CPU)
+    options.table_structure_options.mode = pipeline_options.TableFormerMode.ACCURATE
+    if artifacts_path is not None:
+        options.artifacts_path = artifacts_path.resolve()
+
+    converter = DocumentConverter(
+        format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=options)}
+    )
+    # Docling 2.156.0's TesseractOcrCliModel._set_languages runs `tesseract --list-langs`
+    # without `--tessdata-dir`, so bind TESSDATA_PREFIX during pipeline preflight init.
+    if hasattr(converter, "initialize_pipeline"):
+        prev_prefix = os.environ.get("TESSDATA_PREFIX")
+        os.environ["TESSDATA_PREFIX"] = ocr_info["tessdata_dir"]
+        try:
+            converter.initialize_pipeline(InputFormat.PDF)
+        finally:
+            if prev_prefix is None:
+                os.environ.pop("TESSDATA_PREFIX", None)
+            else:
+                os.environ["TESSDATA_PREFIX"] = prev_prefix
+
+    return converter, version("docling"), ocr_info
+
+
+def extract_docling_tesseract_ocr_page(
+    pdf_path: Path,
+    page_number: int,
+    *,
+    artifacts_path: Path | None = None,
+    tessdata: Path | None = None,
+    input_dir: Path | None = None,
+    expected_ocr_sha256: str | None = OCR_SHA256,
+    tesseract_cmd: str = DEFAULT_TESSERACT_CMD,
+    converter: Any = None,
+    docling_version: str | None = None,
+    ocr_info: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Extract one page using Docling TableFormer ACCURATE with Tesseract CLI OCR enabled."""
+    if converter is None:
+        converter, docling_version, ocr_info = build_docling_tesseract_ocr_converter(
+            artifacts_path=artifacts_path,
+            tessdata=tessdata,
+            input_dir=input_dir,
+            expected_ocr_sha256=expected_ocr_sha256,
+            tesseract_cmd=tesseract_cmd,
+        )
+
+    from docling.datamodel.base_models import ConversionStatus
+
+    started = perf_counter()
+    result = converter.convert(pdf_path, page_range=(page_number, page_number))
+    if result.status != ConversionStatus.SUCCESS:
+        errors = getattr(result, "errors", [])
+        raise RuntimeError(
+            f"Docling Tesseract OCR conversion failed on {pdf_path.name} p{page_number}: {errors}"
+        )
+
+    markdown = result.document.export_to_markdown().strip()
+    elapsed = round(perf_counter() - started, 6)
+
+    ocr_cell_count = 0
+    total_cell_count = 0
+    for page_obj in getattr(result, "pages", []) or []:
+        cells = list(getattr(page_obj, "cells", []) or [])
+        if not cells:
+            assembled = getattr(page_obj, "assembled", None)
+            for element in getattr(assembled, "elements", []) or []:
+                cluster = getattr(element, "cluster", None)
+                cluster_cells = getattr(cluster, "cells", None) or []
+                if cluster_cells:
+                    cells.extend(cluster_cells)
+                table_cells = getattr(element, "table_cells", None) or []
+                if table_cells:
+                    cells.extend(table_cells)
+        total_cell_count += len(cells)
+        ocr_cell_count += sum(1 for cell in cells if getattr(cell, "from_ocr", False))
+
+    raw_ocr_score = getattr(getattr(result, "confidence", None), "ocr_score", None)
+    ocr_score: float | None = (
+        round(float(raw_ocr_score), 6)
+        if isinstance(raw_ocr_score, (int, float)) and math.isfinite(float(raw_ocr_score))
+        else None
+    )
+
+    numeric_token_count = len(
+        [m for m in extract_numeric_mentions(markdown) if not m["is_year_like"]]
+    )
+    info = ocr_info or {}
+    return {
+        "extractor": "docling_tableformer_accurate_tesseract_ocr",
+        "text": markdown,
+        "sha256": hashlib.sha256(markdown.encode("utf-8")).hexdigest(),
+        "seconds": elapsed,
+        "docling_version": docling_version or "unknown",
+        "tableformer_mode": "accurate",
+        "device": "cpu",
+        "do_ocr": True,
+        "ocr_engine": info.get("engine", DOCLING_OCR_ENGINE),
+        "ocr_lang": list(info.get("lang", DOCLING_OCR_LANG)),
+        "ocr_mode": info.get("mode", DOCLING_OCR_MODE),
+        "ocr_scale": info.get("scale", DOCLING_OCR_SCALE),
+        "ocr_dpi": info.get("dpi", int(round(72 * DOCLING_OCR_SCALE))),
+        "tesseract_version": info.get("tesseract_version"),
+        "ocr_traineddata_sha256": info.get("traineddata_sha256"),
+        "ocr_invoked": ocr_cell_count > 0 or ocr_score is not None,
+        "ocr_cell_count": ocr_cell_count,
+        "total_cell_count": total_cell_count,
+        "ocr_score": ocr_score,
+        "numeric_token_count": numeric_token_count,
+        "docling_artifacts": info.get("docling_artifacts"),
+        "docling_artifacts_sha256": info.get("docling_artifacts_sha256"),
     }
 
 

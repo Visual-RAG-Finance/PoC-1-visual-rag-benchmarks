@@ -210,7 +210,7 @@ def post_chat(payload: dict) -> dict:
         data=json.dumps(payload).encode(),
         headers={"Content-Type": "application/json"},
     )
-    with urlopen(request, timeout=300) as response:
+    with urlopen(request, timeout=1800) as response:
         return json.load(response)
 
 

@@ -40,15 +40,19 @@ from src.finance.validator import (
 _DOCLING_EXPORTS = {
     "analyze_extraction",
     "build_docling_converter",
+    "build_docling_tesseract_ocr_converter",
     "compare_manifest_pages",
     "compare_page_texts",
     "compare_table_alignment",
     "extract_current_page",
     "extract_docling_page",
+    "extract_docling_tesseract_ocr_page",
     "extract_table_relations",
     "parse_markdown_tables",
     "render_comparison_markdown",
+    "resolve_docling_artifacts_identity",
     "resolve_ocr_resources",
+    "resolve_tesseract_cli",
 }
 
 
@@ -73,6 +77,7 @@ __all__ = [
     "analyze_extraction",
     "audit_response_record",
     "build_docling_converter",
+    "build_docling_tesseract_ocr_converter",
     "calculate",
     "compare_manifest_pages",
     "compare_page_texts",
@@ -85,6 +90,7 @@ __all__ = [
     "extract_currencies",
     "extract_current_page",
     "extract_docling_page",
+    "extract_docling_tesseract_ocr_page",
     "extract_numeric_mentions",
     "extract_periods",
     "extract_scales",
@@ -96,6 +102,8 @@ __all__ = [
     "parse_markdown_tables",
     "parse_signed_decimal",
     "render_comparison_markdown",
+    "resolve_docling_artifacts_identity",
     "resolve_ocr_resources",
+    "resolve_tesseract_cli",
     "validate_financial_answer",
 ]

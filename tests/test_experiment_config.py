@@ -41,7 +41,8 @@ def test_coordinator_all_off_requires_explicit_reader_and_stays_distinct_from_le
 @pytest.mark.parametrize("reader", ["text", "image"])
 @pytest.mark.parametrize("field,value", [
     ("e1", "observe"), ("e2", "automatic"), ("e3", "native_docling"),
-    ("e6", "observe"), ("e7", "dense_bge_m3"), ("e7", "hybrid_rrf"),
+    ("e3", "docling_tesseract_ocr"), ("e6", "observe"),
+    ("e7", "dense_bge_m3"), ("e7", "hybrid_rrf"),
 ])
 def test_each_control_can_be_enabled_without_other_improvements(reader, field, value):
     config = ExperimentConfig(execution_path="coordinator", reader=reader, **{field: value})
@@ -61,8 +62,9 @@ def test_crops_work_with_forced_image_or_selective_routing():
 
 @pytest.mark.parametrize("field,value", [
     ("e1", "observe"), ("e2", "automatic"), ("e3", "native_docling"),
-    ("e4", "crop_replacement"), ("e5", "selective_text_first"),
-    ("e6", "observe"), ("e7", "dense_bge_m3"), ("e7", "hybrid_rrf"),
+    ("e3", "docling_tesseract_ocr"), ("e4", "crop_replacement"),
+    ("e5", "selective_text_first"), ("e6", "observe"),
+    ("e7", "dense_bge_m3"), ("e7", "hybrid_rrf"),
 ])
 def test_legacy_rejects_every_improvement(field, value):
     with pytest.raises(ValueError, match="legacy"):
@@ -182,7 +184,7 @@ def test_digests_distinguish_execution_paths_modes_and_each_effective_switch():
     variants = [control, ExperimentConfig(run_kind="diagnostic")]
     for field, value in (
         ("e1", "observe"), ("e2", "automatic"), ("e3", "native_docling"),
-        ("e4", "crop_replacement"), ("e6", "observe"),
+        ("e3", "docling_tesseract_ocr"), ("e4", "crop_replacement"), ("e6", "observe"),
         ("e7", "dense_bge_m3"), ("e7", "hybrid_rrf"),
     ):
         variants.append(ExperimentConfig(
@@ -404,3 +406,63 @@ def test_cli_rejects_duplicate_flags_with_equals_or_mixed_syntax(identical, mixe
     assert "Duplicate" in result.stderr
     assert "--run-kind" in result.stderr
     assert not result.stdout
+
+
+def test_e3b_docling_tesseract_ocr_config_policies_digests_and_cli_parity():
+    baseline = ExperimentConfig(execution_path="coordinator", reader="text", e3="baseline")
+    native = ExperimentConfig(execution_path="coordinator", reader="text", e3="native_docling")
+    e3b = ExperimentConfig(execution_path="coordinator", reader="text", e3="docling_tesseract_ocr")
+    e3b_auto = ExperimentConfig(
+        execution_path="coordinator",
+        reader="auto",
+        e5="selective_text_first",
+        e3="docling_tesseract_ocr",
+        e1="observe",
+        e2="automatic",
+        e4="crop_replacement",
+        e6="observe",
+        e7="hybrid_rrf",
+    )
+    assert e3b_auto.e3 == "docling_tesseract_ocr"
+
+    # Regression guard: baseline and native_docling records remain untouched.
+    native_eff = native.record()["effective_configuration"]
+    assert native_eff["policies"]["e3_effect"] == "extraction_and_downstream_retrieval_and_qa"
+    assert "e3_ocr" not in native_eff["policies"]
+    assert "verified_local_tesseract_ocr" not in native_eff["runtime_requirements"]
+    assert "verified_local_docling_artifacts" in native_eff["runtime_requirements"]
+
+    e3b_rec = e3b.record()
+    e3b_eff = e3b_rec["effective_configuration"]
+    assert e3b_eff["policies"]["e3_effect"] == "extraction_and_downstream_retrieval_and_qa"
+    assert e3b_eff["policies"]["e3_ocr"] == {
+        "do_ocr": True,
+        "engine": "tesseract_cli",
+        "lang": ["eng"],
+        "mode": "default",
+        "scale": 3.0,
+        "tableformer_mode": "accurate",
+        "device": "cpu",
+    }
+    assert "verified_local_docling_artifacts" in e3b_eff["runtime_requirements"]
+    assert "verified_local_tesseract_ocr" in e3b_eff["runtime_requirements"]
+
+    digests = {
+        baseline.record()["configuration_sha256"],
+        native.record()["configuration_sha256"],
+        e3b_rec["configuration_sha256"],
+    }
+    assert len(digests) == 3
+
+    cli_res = run_config_cli(
+        "--execution-path", "coordinator", "--reader", "text", "--e3", "docling_tesseract_ocr",
+    )
+    assert cli_res.returncode == 0, cli_res.stderr
+    assert json.loads(cli_res.stdout) == e3b_rec
+
+    dup_res = run_config_cli(
+        "--execution-path", "coordinator", "--reader", "text",
+        "--e3", "docling_tesseract_ocr", "--e3", "docling_tesseract_ocr",
+    )
+    assert dup_res.returncode == 2
+    assert "Duplicate" in dup_res.stderr
