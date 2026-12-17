@@ -219,6 +219,7 @@ def replay_saved_responses(
     csv_rows: list[dict[str, Any]] = []
     case_status_counts: Counter[str] = Counter()
     eligibility_counts: Counter[str] = Counter()
+    activation_source_counts: Counter[str] = Counter()
     shared_limitations_seen: set[str] = set()
 
     field_counts = {
@@ -233,6 +234,8 @@ def replay_saved_responses(
         "skipped_scale_omissions": 0,
         "rejected_currency_edits": 0,
         "rejected_scale_edits": 0,
+        "remaining_currency_omissions": 0,
+        "remaining_scale_omissions": 0,
         "fields_applied": 0,
         "fields_skipped": 0,
         "fields_rejected": 0,
@@ -277,6 +280,8 @@ def replay_saved_responses(
 
         case_status_counts[comp.completion_status] += 1
         eligibility_counts[comp.eligibility_reason] += 1
+        for src in comp.activation_sources:
+            activation_source_counts[src] += 1
         shared_limitations_seen.update(comp.shared_validator_limitations)
 
         prior_e6_verdict = prior_e6_obs.get("verdict") if isinstance(prior_e6_obs, dict) else None
@@ -313,6 +318,11 @@ def replay_saved_responses(
                 field_counts["skipped_scale_omissions"] += 1
             elif fd.scale_decision == "rejected":
                 field_counts["rejected_scale_edits"] += 1
+
+            if fd.remaining_currency_omission:
+                field_counts["remaining_currency_omissions"] += 1
+            if fd.remaining_scale_omission:
+                field_counts["remaining_scale_omissions"] += 1
 
             if fd.decision == "applied":
                 field_counts["fields_applied"] += 1
@@ -362,6 +372,9 @@ def replay_saved_responses(
                         "scale_source_span": fd.scale_source_span or "",
                         "scale_source_offset_start": fd.scale_source_offsets[0] if fd.scale_source_offsets else "",
                         "scale_source_offset_end": fd.scale_source_offsets[1] if fd.scale_source_offsets else "",
+                        "remaining_currency_omission": fd.remaining_currency_omission,
+                        "remaining_scale_omission": fd.remaining_scale_omission,
+                        "activation_sources": ";".join(comp.activation_sources),
                         "human_review_currency_supported": "",
                         "human_review_scale_supported": "",
                         "human_review_notes": "",
@@ -386,6 +399,9 @@ def replay_saved_responses(
                 "preserved_evidence_ids": comp.preserved_evidence_ids,
                 "e1_flags_before": comp.e1_flags_before,
                 "e1_flags_after": comp.e1_flags_after,
+                "activation_sources": comp.activation_sources,
+                "remaining_currency_omission_count": comp.remaining_currency_omission_count,
+                "remaining_scale_omission_count": comp.remaining_scale_omission_count,
                 "prior_e6_verdict": prior_e6_verdict,
                 "e6_verification_status": e6_status,
                 "completion_result": comp.to_dict(),
@@ -434,6 +450,9 @@ def replay_saved_responses(
         "scale_source_span",
         "scale_source_offset_start",
         "scale_source_offset_end",
+        "remaining_currency_omission",
+        "remaining_scale_omission",
+        "activation_sources",
         "human_review_currency_supported",
         "human_review_scale_supported",
         "human_review_notes",
@@ -470,6 +489,7 @@ def replay_saved_responses(
         "cases_unchanged": sum(1 for r in audit_records if not r["answer_changed"]),
         "case_status_counts": dict(case_status_counts),
         "eligibility_counts": dict(eligibility_counts),
+        "activation_source_counts": dict(activation_source_counts),
         "field_counts": field_counts,
         "shared_validator_limitations": sorted(shared_limitations_seen),
         "started_utc": started_utc,

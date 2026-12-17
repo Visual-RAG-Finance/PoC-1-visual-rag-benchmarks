@@ -422,6 +422,8 @@ class FieldDecision:
     currency_source_offsets: list[int] | None = None
     scale_source_span: str | None = None
     scale_source_offsets: list[int] | None = None
+    remaining_currency_omission: bool = False
+    remaining_scale_omission: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -446,6 +448,9 @@ class CompletionResult:
     numeric_invariant_passed: bool
     e1_flags_before: list[dict[str, Any]]
     e1_flags_after: list[dict[str, Any]]
+    activation_sources: list[str] = field(default_factory=list)
+    remaining_currency_omission_count: int = 0
+    remaining_scale_omission_count: int = 0
     field_decisions: list[FieldDecision] = field(default_factory=list)
     rejection_reasons: list[str] = field(default_factory=list)
     shared_validator_limitations: list[str] = field(default_factory=list)
@@ -1418,6 +1423,36 @@ def _numeric_signature(text: str) -> list[tuple[Decimal, bool, bool, bool]]:
     ]
 
 
+def _parse_vcm_flags(flags: list[dict[str, Any]]) -> tuple[set[Decimal], bool]:
+    """Parse affected numeric magnitudes from ``VALUE_CONTEXT_MISMATCH`` flags.
+
+    Returns ``(affected_abs_decimals, has_unlocalizable_flag)``. If any
+    ``VALUE_CONTEXT_MISMATCH`` flag cannot be reliably localized to concrete
+    Decimal magnitudes, ``has_unlocalizable_flag`` is ``True``.
+    """
+    affected: set[Decimal] = set()
+    unlocalizable = False
+    for flag in flags:
+        if flag.get("code") != "VALUE_CONTEXT_MISMATCH":
+            continue
+        msg = str(flag.get("message") or "")
+        match = re.search(r"value\(s\)\s*\[([^\]]+)\]", msg)
+        if not match:
+            unlocalizable = True
+            continue
+        raw_items = [item.strip().strip("'\"") for item in match.group(1).split(",") if item.strip()]
+        parsed_any = False
+        for item in raw_items:
+            try:
+                affected.add(abs(Decimal(item)))
+                parsed_any = True
+            except Exception:
+                unlocalizable = True
+        if not parsed_any:
+            unlocalizable = True
+    return affected, unlocalizable
+
+
 def _verify_unit_traceability(
     decisions: list[FieldDecision],
     verified_pages: dict[str, VerifiedEvidencePage],
@@ -1604,13 +1639,23 @@ def complete_financial_answer(
 
     need_currency_trigger = ("MISSING_CURRENCY" in before_codes) or local_non_e1_cur_trigger
     need_scale_trigger = "MISSING_SCALE" in before_codes
-    if not need_currency_trigger and not need_scale_trigger:
+    activation_sources: list[str] = []
+    if "MISSING_CURRENCY" in before_codes:
+        activation_sources.append("e1_missing_currency")
+    if "MISSING_SCALE" in before_codes:
+        activation_sources.append("e1_missing_scale")
+    if local_non_e1_cur_trigger and "MISSING_CURRENCY" not in before_codes:
+        activation_sources.append("local_currency_detector")
+
+    if not activation_sources:
         return _passthrough("no_missing_currency_or_scale", flags_before=flags_before)
+
+    before_vcm_mags, has_unlocalized_vcm = _parse_vcm_flags(flags_before)
 
     # --- Match Each Field Independently Against Cited Evidence ---
     q_label_tokens = _extract_label_tokens(question)
     field_decisions: list[FieldDecision] = []
-    proposed_edits: list[tuple[int, int, str, FieldDecision]] = []
+    proposed_edits: list[tuple[int, int, str, FieldDecision, Decimal]] = []
     shared_limitations: list[str] = []
     targeted_currency_tokens: list[str] = []
     targeted_scale_tokens: list[str] = []
@@ -1638,6 +1683,8 @@ def complete_financial_answer(
                     evidence_offsets=None,
                     header_span=None,
                     header_offsets=None,
+                    remaining_currency_omission=False,
+                    remaining_scale_omission=False,
                 )
             )
             continue
@@ -1670,9 +1717,43 @@ def complete_financial_answer(
                     evidence_offsets=None,
                     header_span=None,
                     header_offsets=None,
+                    remaining_currency_omission=False,
+                    remaining_scale_omission=False,
                 )
             )
             continue
+
+        # Conservative guard: if an existing VALUE_CONTEXT_MISMATCH cannot be localized to
+        # specific numeric fields, skip every field rather than guessing.
+        if has_unlocalized_vcm:
+            field_decisions.append(
+                FieldDecision(
+                    field_id=af.field_id,
+                    numeric_raw=af.numeric_raw,
+                    quantity_class=af.quantity_class,
+                    before=af.numeric_raw,
+                    after=af.numeric_raw,
+                    answer_span=[af.start, af.end],
+                    currency_missing_detected=cur_missing,
+                    scale_missing_detected=scl_missing,
+                    currency_decision="skipped" if cur_missing else "not_needed",
+                    scale_decision="skipped" if scl_missing else "not_needed",
+                    added_currency=None,
+                    added_scale=None,
+                    decision="skipped",
+                    reason="unlocalized_existing_value_context_mismatch",
+                    evidence_id=None,
+                    evidence_span=None,
+                    evidence_offsets=None,
+                    header_span=None,
+                    header_offsets=None,
+                    remaining_currency_omission=cur_missing,
+                    remaining_scale_omission=scl_missing,
+                )
+            )
+            continue
+
+        field_in_prior_vcm = af.abs_decimal in before_vcm_mags
 
         # 1. Exact signed value match within cited evidence
         val_matches = [
@@ -1700,11 +1781,13 @@ def complete_financial_answer(
                     evidence_offsets=None,
                     header_span=None,
                     header_offsets=None,
+                    remaining_currency_omission=cur_missing,
+                    remaining_scale_omission=scl_missing,
                 )
             )
             continue
 
-        # 2. Period column narrowing
+        # 2. Period column narrowing (strict when field has prior VALUE_CONTEXT_MISMATCH)
         candidates = val_matches
         if af.periods:
             p_matches = [
@@ -1712,6 +1795,8 @@ def complete_financial_answer(
             ]
             if p_matches:
                 candidates = p_matches
+            elif field_in_prior_vcm:
+                candidates = []
             else:
                 candidates = [e for e in candidates if not e.periods]
         if not candidates:
@@ -1730,12 +1815,14 @@ def complete_financial_answer(
                     added_currency=None,
                     added_scale=None,
                     decision="skipped",
-                    reason="period_column_mismatch",
+                    reason="existing_value_context_mismatch_period_mismatch" if field_in_prior_vcm else "period_column_mismatch",
                     evidence_id=None,
                     evidence_span=None,
                     evidence_offsets=None,
                     header_span=None,
                     header_offsets=None,
+                    remaining_currency_omission=cur_missing,
+                    remaining_scale_omission=scl_missing,
                 )
             )
             continue
@@ -1751,6 +1838,38 @@ def complete_financial_answer(
             max_q = max(ov_q)
             if max_q > 0:
                 candidates = [e for e, score in zip(candidates, ov_q, strict=True) if score == max_q]
+
+        # When a field is affected by prior VALUE_CONTEXT_MISMATCH, require strict unique
+        # direct label+period evidence alignment; otherwise skip conservatively.
+        if field_in_prior_vcm:
+            direct_label_ok = (not af.label_tokens) or bool(candidates[0].label_tokens & af.label_tokens)
+            if len(candidates) != 1 or not direct_label_ok:
+                field_decisions.append(
+                    FieldDecision(
+                        field_id=af.field_id,
+                        numeric_raw=af.numeric_raw,
+                        quantity_class=af.quantity_class,
+                        before=af.numeric_raw,
+                        after=af.numeric_raw,
+                        answer_span=[af.start, af.end],
+                        currency_missing_detected=cur_missing,
+                        scale_missing_detected=scl_missing,
+                        currency_decision="skipped" if cur_missing else "not_needed",
+                        scale_decision="skipped" if scl_missing else "not_needed",
+                        added_currency=None,
+                        added_scale=None,
+                        decision="skipped",
+                        reason="existing_value_context_mismatch_unlocalized",
+                        evidence_id=candidates[0].evidence_id,
+                        evidence_span=candidates[0].evidence_span,
+                        evidence_offsets=list(candidates[0].evidence_offsets),
+                        header_span=candidates[0].header_span,
+                        header_offsets=list(candidates[0].header_offsets) if candidates[0].header_offsets else None,
+                        remaining_currency_omission=cur_missing,
+                        remaining_scale_omission=scl_missing,
+                    )
+                )
+                continue
 
         # 4. Safety checks on narrowed candidates
         if any(e.header_noisy_ocr for e in candidates):
@@ -1775,6 +1894,8 @@ def complete_financial_answer(
                     evidence_offsets=list(candidates[0].evidence_offsets),
                     header_span=candidates[0].header_span,
                     header_offsets=list(candidates[0].header_offsets) if candidates[0].header_offsets else None,
+                    remaining_currency_omission=cur_missing,
+                    remaining_scale_omission=scl_missing,
                 )
             )
             continue
@@ -1801,6 +1922,8 @@ def complete_financial_answer(
                     evidence_offsets=list(candidates[0].evidence_offsets),
                     header_span=candidates[0].header_span,
                     header_offsets=list(candidates[0].header_offsets) if candidates[0].header_offsets else None,
+                    remaining_currency_omission=cur_missing,
+                    remaining_scale_omission=scl_missing,
                 )
             )
             continue
@@ -1828,6 +1951,8 @@ def complete_financial_answer(
                     evidence_offsets=list(candidates[0].evidence_offsets),
                     header_span=candidates[0].header_span,
                     header_offsets=list(candidates[0].header_offsets) if candidates[0].header_offsets else None,
+                    remaining_currency_omission=cur_missing,
+                    remaining_scale_omission=scl_missing,
                 )
             )
             continue
@@ -1860,6 +1985,8 @@ def complete_financial_answer(
                     evidence_offsets=list(candidates[0].evidence_offsets),
                     header_span=candidates[0].header_span,
                     header_offsets=list(candidates[0].header_offsets) if candidates[0].header_offsets else None,
+                    remaining_currency_omission=False,
+                    remaining_scale_omission=False,
                 )
             )
             continue
@@ -1889,6 +2016,8 @@ def complete_financial_answer(
                     evidence_offsets=list(candidates[0].evidence_offsets),
                     header_span=None,
                     header_offsets=None,
+                    remaining_currency_omission=cur_missing,
+                    remaining_scale_omission=scl_missing,
                 )
             )
             continue
@@ -1925,6 +2054,8 @@ def complete_financial_answer(
                         evidence_offsets=list(candidates[0].evidence_offsets),
                         header_span=candidates[0].header_span,
                         header_offsets=list(candidates[0].header_offsets) if candidates[0].header_offsets else None,
+                        remaining_currency_omission=cur_missing,
+                        remaining_scale_omission=scl_missing,
                     )
                 )
                 continue
@@ -1981,6 +2112,8 @@ def complete_financial_answer(
                     evidence_offsets=list(primary.evidence_offsets),
                     header_span=primary.header_span,
                     header_offsets=list(primary.header_offsets) if primary.header_offsets else None,
+                    remaining_currency_omission=cur_missing,
+                    remaining_scale_omission=scl_missing,
                 )
             )
             continue
@@ -2009,6 +2142,8 @@ def complete_financial_answer(
                     evidence_offsets=list(primary.evidence_offsets),
                     header_span=primary.header_span,
                     header_offsets=list(primary.header_offsets) if primary.header_offsets else None,
+                    remaining_currency_omission=cur_missing,
+                    remaining_scale_omission=scl_missing,
                 )
             )
             continue
@@ -2057,12 +2192,16 @@ def complete_financial_answer(
                 if (add_scl is not None and primary.scale_source_offsets is not None)
                 else None
             ),
+            remaining_currency_omission=bool(cur_missing and add_cur is None),
+            remaining_scale_omission=bool(scl_missing and add_scl is None),
         )
         field_decisions.append(fd)
-        proposed_edits.append((af.start, af.end, formatted, fd))
+        proposed_edits.append((af.start, af.end, formatted, fd, af.abs_decimal))
 
     if not proposed_edits:
         any_skipped = any(d.decision == "skipped" for d in field_decisions)
+        rem_cur = sum(1 for d in field_decisions if d.remaining_currency_omission)
+        rem_scl = sum(1 for d in field_decisions if d.remaining_scale_omission)
         return CompletionResult(
             enabled=True,
             rule_version=E8A_RULE_VERSION,
@@ -2079,6 +2218,9 @@ def complete_financial_answer(
             numeric_invariant_passed=True,
             e1_flags_before=flags_before,
             e1_flags_after=list(flags_before),
+            activation_sources=activation_sources,
+            remaining_currency_omission_count=rem_cur,
+            remaining_scale_omission_count=rem_scl,
             field_decisions=field_decisions,
             rejection_reasons=[],
             shared_validator_limitations=list(dict.fromkeys(shared_limitations)),
@@ -2100,7 +2242,7 @@ def complete_financial_answer(
 
     candidate_answer = answer
     if not rejection_reasons:
-        for s_pos, e_pos, repl, _ in reversed(sorted_edits):
+        for s_pos, e_pos, repl, _, _ in reversed(sorted_edits):
             candidate_answer = candidate_answer[:s_pos] + repl + candidate_answer[e_pos:]
 
     # Invariant 1: Exact numerical literals, signs, percents, years preserved
@@ -2112,7 +2254,8 @@ def complete_financial_answer(
     if extract_periods(candidate_answer) != extract_periods(answer):
         rejection_reasons.append("period_preservation_invariant_failed")
 
-    # Invariant 3: Post-E8a frozen E1 recheck — zero NEW error flags
+    # Invariant 3: Post-E8a frozen E1 recheck — zero NEW errors AND no unresolved
+    # VALUE_CONTEXT_MISMATCH on any edited field.
     e1_after_report = validate_financial_answer(
         question=question,
         answer=candidate_answer,
@@ -2132,6 +2275,20 @@ def complete_financial_answer(
     new_errors = after_error_keys - before_error_keys
     if new_errors:
         rejection_reasons.append(f"new_e1_validation_errors:{sorted(new_errors)}")
+
+    after_vcm_mags, after_has_unlocalized_vcm = _parse_vcm_flags(flags_after)
+    if after_has_unlocalized_vcm:
+        rejection_reasons.append("unlocalized_value_context_mismatch_after_edit")
+    new_vcm_mags = after_vcm_mags - before_vcm_mags
+    if new_vcm_mags:
+        rejection_reasons.append(
+            f"new_value_context_mismatch_introduced:{sorted(str(v) for v in new_vcm_mags)}"
+        )
+    for _, _, _, edited_fd, edited_abs in sorted_edits:
+        if edited_abs in after_vcm_mags:
+            rejection_reasons.append(
+                f"unresolved_value_context_mismatch_on_edited_field:{edited_fd.field_id}"
+            )
 
     # Invariant 4: Targeted omissions resolved
     after_codes = {str(f.get("code")) for f in flags_after}
@@ -2216,9 +2373,13 @@ def complete_financial_answer(
                 currency_source_offsets=d.currency_source_offsets,
                 scale_source_span=d.scale_source_span,
                 scale_source_offsets=d.scale_source_offsets,
+                remaining_currency_omission=d.currency_missing_detected,
+                remaining_scale_omission=d.scale_missing_detected,
             )
             for d in field_decisions
         ]
+        rem_cur_rej = sum(1 for d in rejected_decisions if d.remaining_currency_omission)
+        rem_scl_rej = sum(1 for d in rejected_decisions if d.remaining_scale_omission)
         return CompletionResult(
             enabled=True,
             rule_version=E8A_RULE_VERSION,
@@ -2235,14 +2396,23 @@ def complete_financial_answer(
             numeric_invariant_passed=numeric_ok,
             e1_flags_before=flags_before,
             e1_flags_after=list(flags_before),
+            activation_sources=activation_sources,
+            remaining_currency_omission_count=rem_cur_rej,
+            remaining_scale_omission_count=rem_scl_rej,
             field_decisions=rejected_decisions,
             rejection_reasons=rejection_reasons,
             shared_validator_limitations=list(dict.fromkeys(shared_limitations)),
             seconds=round(perf_counter() - t0, 6),
         )
 
-    any_skipped_field = any(d.decision == "skipped" for d in field_decisions)
-    final_status = "partial" if any_skipped_field else "applied"
+    rem_cur_final = sum(1 for d in field_decisions if d.remaining_currency_omission)
+    rem_scl_final = sum(1 for d in field_decisions if d.remaining_scale_omission)
+    has_unresolved = (
+        rem_cur_final > 0
+        or rem_scl_final > 0
+        or any(d.decision == "skipped" for d in field_decisions)
+    )
+    final_status = "partial" if has_unresolved else "applied"
     return CompletionResult(
         enabled=True,
         rule_version=E8A_RULE_VERSION,
@@ -2259,6 +2429,9 @@ def complete_financial_answer(
         numeric_invariant_passed=True,
         e1_flags_before=flags_before,
         e1_flags_after=flags_after,
+        activation_sources=activation_sources,
+        remaining_currency_omission_count=rem_cur_final,
+        remaining_scale_omission_count=rem_scl_final,
         field_decisions=field_decisions,
         rejection_reasons=[],
         shared_validator_limitations=list(dict.fromkeys(shared_limitations)),
