@@ -259,14 +259,15 @@ class QueryResult:
     reader_result: ReaderResult
     calculation_result: CalculationResult
     observations: list[Observation]
-    final_answer_source: str  # "reader" | "e2" | "e2_abstention" | "none"
+    final_answer_source: str  # "reader" | "e2" | "e2_abstention" | "e8a" | "none"
     final_answer: str | None
     final_citations: list[dict[str, Any]]
     stage_timings: dict[str, float]
     errors: list[str]
+    completion_result: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload = {
             "type": "query",
             "case_id": self.case_id,
             "question": self.question,
@@ -286,3 +287,6 @@ class QueryResult:
             "stage_timings": dict(self.stage_timings),
             "errors": list(self.errors),
         }
+        if self.completion_result is not None:
+            payload["completion_result"] = dict(self.completion_result)
+        return payload

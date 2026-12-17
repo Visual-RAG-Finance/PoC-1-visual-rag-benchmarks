@@ -29,6 +29,7 @@ _CHOICES = {
     "e7": ("bm25", "dense_bge_m3", "hybrid_rrf"),
     "e6_verifier": ("local_llm", "deterministic_only"),
     "observer_failure_policy": ("stop", "continue_observers"),
+    "e8a": ("off", "deterministic_complete"),
 }
 
 
@@ -48,6 +49,7 @@ class ExperimentConfig:
     e7: str = "bm25"
     e6_verifier: str = "local_llm"
     observer_failure_policy: str = "stop"
+    e8a: str = "off"
 
     def __post_init__(self) -> None:
         for name, choices in _CHOICES.items():
@@ -58,10 +60,10 @@ class ExperimentConfig:
         if self.execution_path == "legacy":
             baseline = {
                 "e1": "off", "e2": "off", "e3": "baseline", "e4": "full_page",
-                "e5": "off", "e6": "off", "e7": "bm25",
+                "e5": "off", "e6": "off", "e7": "bm25", "e8a": "off",
             }
             if any(getattr(self, key) != value for key, value in baseline.items()):
-                raise ValueError("legacy execution requires all E1–E7 improvements disabled.")
+                raise ValueError("legacy execution requires all E1–E8a improvements disabled.")
             if self.reader != "legacy":
                 raise ValueError("legacy reader settings belong to the unchanged legacy CLI.")
         elif self.e5 == "selective_text_first":
@@ -83,9 +85,42 @@ class ExperimentConfig:
             if self.e1 != "observe" and self.e6 != "observe":
                 raise ValueError("continue_observers requires an enabled E1 or E6 observer.")
 
+        if self.e8a == "deterministic_complete":
+            required_p3 = {
+                "execution_path": "coordinator",
+                "run_kind": "formal",
+                "reader": "auto",
+                "e1": "observe",
+                "e2": "off",
+                "e3": "baseline",
+                "e4": "full_page",
+                "e5": "selective_text_first",
+                "e6": "observe",
+                "e6_verifier": "local_llm",
+                "e7": "hybrid_rrf",
+                "observer_failure_policy": "stop",
+            }
+            mismatched = {
+                k: (getattr(self, k), v)
+                for k, v in required_p3.items()
+                if getattr(self, k) != v
+            }
+            if mismatched:
+                raise ValueError(
+                    "E8a deterministic_complete requires formal coordinator P3 settings "
+                    f"(mismatched: {mismatched})."
+                )
+
     def to_dict(self) -> dict[str, str]:
-        """Return a detached JSON-compatible configuration."""
-        return asdict(self)
+        """Return a detached JSON-compatible configuration.
+
+        Omits ``e8a`` when ``off`` so canonical JSON and configuration digests for
+        all disabled configurations remain byte-identical to Phase 5.3/6.
+        """
+        data = asdict(self)
+        if data.get("e8a") == "off":
+            data.pop("e8a", None)
+        return data
 
     @classmethod
     def from_mapping(cls, values: Mapping[str, Any]) -> ExperimentConfig:
@@ -183,6 +218,15 @@ class ExperimentConfig:
             if self.e7 != "bm25":
                 policies["e7"] = {"model": "bge-m3", "rrf_k": 60, "reranker": False}
                 requirements.append("verified_local_bge_m3")
+            if self.e8a == "deterministic_complete":
+                policies["e8a"] = {
+                    "mode": "deterministic_complete",
+                    "rule_version": "e8a_v1",
+                    "placement": "inline",
+                    "scope": "answered_direct_text_reads_only",
+                    "e6_subject": "delivered_subject_once",
+                }
+                requirements.append("verified_reader_visible_prompt_and_evidence_hashes")
         return {
             "schema_version": 1, "controls": self.to_dict(),
             "policies": policies, "runtime_requirements": requirements,
