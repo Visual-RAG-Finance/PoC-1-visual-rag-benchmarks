@@ -598,7 +598,7 @@ def main(argv: list[str] | None = None) -> int:
         "--variant",
         choices=tuple(E8A_VARIANT_TO_RULE_VERSION),
         default="deterministic_complete",
-        help="E8a variant to execute (deterministic_complete, v3a_explicit, v3b_bracket_dollar).",
+        help="E8a variant to execute (deterministic_complete, v3a_explicit, v3b_bracket_dollar, v4_multiline_headers).",
     )
     parser.add_argument("--expected-archive-sha256", help="Expected 64-char SHA-256 of the input ZIP archive.")
     parser.add_argument("--expected-responses-sha256", help="Expected 64-char SHA-256 of responses.jsonl.")

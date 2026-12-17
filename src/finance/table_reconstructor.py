@@ -1015,16 +1015,21 @@ def _reconstruct_panel(
     allow_cross_line_banner: bool,
     initial_banner: _TableBanner | None,
     helpers: ReconstructorHelpers,
-) -> tuple[list[ReconstructedEntry], int, _TableBanner, bool]:
+    initial_cols: list[_ColHeader] | None = None,
+    initial_note_span: tuple[int, int] | None = None,
+    initial_had_data: bool = False,
+    mask_fiscal_year_ranges: bool = False,
+) -> tuple[list[ReconstructedEntry], int, _TableBanner, bool, list[_ColHeader], tuple[int, int] | None, bool]:
     """Reconstruct tables, multi-line headers, and prose inside one panel."""
     entries: list[ReconstructedEntry] = []
     table_id = start_table_id
     scope_id = 0
     banner = initial_banner if initial_banner is not None else _TableBanner()
-    active_cols: list[_ColHeader] = []
-    note_span: tuple[int, int] | None = None
+    active_cols: list[_ColHeader] = list(initial_cols) if initial_cols else []
+    note_span: tuple[int, int] | None = initial_note_span
     pending_rows: list[_PendingDataRow] = []
     had_data_rows = False
+    table_had_data = initial_had_data
 
     def _flush_table() -> None:
         nonlocal pending_rows
@@ -1109,6 +1114,8 @@ def _reconstruct_panel(
             continue
 
         masked_line = helpers.mask_date_days(stripped)
+        if mask_fiscal_year_ranges:
+            masked_line = re.sub(r"\b((?:19|20)\d{2})[-–/]\d{2}\b", r"\1   ", masked_line)
         cleaned_for_hdr = re.sub(
             r"\b(?:table|schedule|exhibit|note|appendix)\s+\d+[A-Za-z]?\b",
             "",
@@ -1137,6 +1144,7 @@ def _reconstruct_panel(
                 if (
                     active_cols
                     and not pending_rows
+                    and not table_had_data
                     and non_note_unit_chunks
                     and len(non_note_unit_chunks) == len(active_cols)
                     and len(unit_chunks) == len(chunks)
@@ -1158,12 +1166,13 @@ def _reconstruct_panel(
                     idx += 1
                     continue
 
-                if pending_rows:
+                if pending_rows or table_had_data:
                     _flush_table()
                     table_id += 1
                     scope_id += 1
                     active_cols = []
                     note_span = None
+                    table_had_data = False
                 _, cur_conf = helpers.resolve_unique_currency(list(line_curs))
                 banner = _TableBanner(
                     currencies=line_curs,
@@ -1180,12 +1189,13 @@ def _reconstruct_panel(
                 continue
 
             if line_noisy and (line_curs or line_scls):
-                if pending_rows:
+                if pending_rows or table_had_data:
                     _flush_table()
                     table_id += 1
                     scope_id += 1
                     active_cols = []
                     note_span = None
+                    table_had_data = False
                 banner = _TableBanner(
                     currencies=line_curs,
                     scales=line_scls,
@@ -1199,10 +1209,11 @@ def _reconstruct_panel(
 
             # 2. Period column header line (1+ period tokens, preserving exact left-to-right order)
             if line_period_toks:
-                if pending_rows:
+                if pending_rows or table_had_data:
                     _flush_table()
                     table_id += 1
                     scope_id += 1
+                    table_had_data = False
                 new_note_span: tuple[int, int] | None = None
                 for c_txt, cx0, cx1, _cas, _cae in chunks:
                     if _NOTE_HEADER_RE.match(c_txt):
@@ -1227,7 +1238,7 @@ def _reconstruct_panel(
                 continue
 
             # 3. Subcolumn label line right beneath active_cols before data rows begin
-            if active_cols and not pending_rows and chunks:
+            if active_cols and not pending_rows and not table_had_data and chunks:
                 sub_chunks: list[tuple[str, int, int, int, int]] = []
                 for c_txt, cx0, cx1, c_as, c_ae in chunks:
                     if _NOTE_HEADER_RE.match(c_txt):
@@ -1306,6 +1317,7 @@ def _reconstruct_panel(
             lbl_text, lbl_off, row_cells = _tokenize_data_row(ls, body, helpers)
             if row_cells:
                 had_data_rows = True
+                table_had_data = True
                 pending_rows.append(
                     _PendingDataRow(
                         line_slice=ls,
@@ -1439,7 +1451,26 @@ def _reconstruct_panel(
         idx += 1
 
     _flush_table()
-    return entries, table_id + 1, banner, had_data_rows
+    return entries, table_id + 1, banner, had_data_rows, active_cols, note_span, table_had_data
+
+
+def _block_breaks_carried_table(block: list[_LineSlice], helpers: ReconstructorHelpers) -> bool:
+    """True when a new block begins with a table title, Markdown table, or prose sentence."""
+    if not block:
+        return True
+    first = block[0].text.strip()
+    if not first or "|" in first:
+        return True
+    if _TABLE_TITLE_HINT_RE.search(first):
+        return True
+    if helpers.is_governing_unit_header(first) or _extract_period_tokens(block[0].text, block[0].abs_start):
+        return False
+    nums = [
+        m for m in extract_numeric_mentions(helpers.mask_date_days(first)) if not m["is_year_like"]
+    ]
+    if not nums and (len(first.split()) >= 10 or first.endswith(".")):
+        return True
+    return False
 
 
 def _block_starts_with_new_title(block: list[_LineSlice], helpers: ReconstructorHelpers) -> bool:
@@ -1465,6 +1496,8 @@ def reconstruct_page_entries(
     body: str,
     usable_text: bool,
     helpers: ReconstructorHelpers,
+    preserve_headers_across_blanks: bool = False,
+    max_blank_gap: int = 4,
 ) -> list[ReconstructedEntry]:
     """Reconstruct all vertical tables and side-by-side panels from one verified page."""
     if not usable_text or not body.strip():
@@ -1497,18 +1530,60 @@ def reconstruct_page_entries(
     next_table_id = 0
     next_panel_id = 0
     pending_banner: _TableBanner | None = None
+    pending_cols: list[_ColHeader] | None = None
+    pending_note_span: tuple[int, int] | None = None
+    pending_table_had_data = False
+    prev_block_end_line: int | None = None
 
     for block in blocks:
         panels = _split_block_into_panels(block, helpers)
         allow_cross_line = len(panels) == 1
-        use_banner = (
-            pending_banner
-            if (allow_cross_line and pending_banner is not None and not _block_starts_with_new_title(block, helpers))
-            else None
+        blank_gap = (
+            block[0].line_idx - prev_block_end_line - 1
+            if prev_block_end_line is not None
+            else 0
         )
+        can_carry_table = (
+            preserve_headers_across_blanks
+            and allow_cross_line
+            and pending_cols is not None
+            and blank_gap <= max_blank_gap
+            and not _block_breaks_carried_table(block, helpers)
+        )
+        if can_carry_table:
+            use_banner = pending_banner
+            use_cols = pending_cols
+            use_note_span = pending_note_span
+            use_table_had_data = pending_table_had_data
+        else:
+            use_banner = (
+                pending_banner
+                if (
+                    allow_cross_line
+                    and pending_banner is not None
+                    and not pending_table_had_data
+                    and (not preserve_headers_across_blanks or blank_gap <= max_blank_gap)
+                    and not _block_starts_with_new_title(block, helpers)
+                )
+                else None
+            )
+            use_cols = None
+            use_note_span = None
+            use_table_had_data = False
         pending_banner = None
+        pending_cols = None
+        pending_note_span = None
+        pending_table_had_data = False
         for panel in panels:
-            panel_entries, next_table_id, end_banner, had_data = _reconstruct_panel(
+            (
+                panel_entries,
+                next_table_id,
+                end_banner,
+                had_data,
+                end_cols,
+                end_note_span,
+                end_table_had_data,
+            ) = _reconstruct_panel(
                 page_evidence_id=evidence_id,
                 page_route_hint=route_hint,
                 body=body,
@@ -1518,11 +1593,21 @@ def reconstruct_page_entries(
                 allow_cross_line_banner=allow_cross_line,
                 initial_banner=use_banner if allow_cross_line else None,
                 helpers=helpers,
+                initial_cols=use_cols if allow_cross_line else None,
+                initial_note_span=use_note_span if allow_cross_line else None,
+                initial_had_data=use_table_had_data if allow_cross_line else False,
+                mask_fiscal_year_ranges=preserve_headers_across_blanks,
             )
             all_entries.extend(panel_entries)
-            if allow_cross_line and not had_data and end_banner.span is not None:
+            if allow_cross_line and preserve_headers_across_blanks and end_cols:
+                pending_cols = end_cols
+                pending_note_span = end_note_span
+                pending_table_had_data = end_table_had_data
+                pending_banner = end_banner if end_banner.span is not None else None
+            elif allow_cross_line and not had_data and end_banner.span is not None:
                 pending_banner = end_banner
             next_panel_id += 1
+        prev_block_end_line = block[-1].line_idx
 
     return all_entries
 

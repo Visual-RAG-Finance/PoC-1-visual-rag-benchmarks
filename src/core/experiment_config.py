@@ -29,7 +29,7 @@ _CHOICES = {
     "e7": ("bm25", "dense_bge_m3", "hybrid_rrf"),
     "e6_verifier": ("local_llm", "deterministic_only"),
     "observer_failure_policy": ("stop", "continue_observers"),
-    "e8a": ("off", "deterministic_complete", "v3a_explicit", "v3b_bracket_dollar"),
+    "e8a": ("off", "deterministic_complete", "v3a_explicit", "v3b_bracket_dollar", "v4_multiline_headers"),
 }
 
 
@@ -247,6 +247,19 @@ class ExperimentConfig:
                     "e6_subject": "delivered_subject_once",
                     "table_reconstruction": True,
                     "dollar_anchor_inheritance": True,
+                }
+                requirements.append("verified_reader_visible_prompt_and_evidence_hashes")
+            elif self.e8a == "v4_multiline_headers":
+                policies["e8a"] = {
+                    "mode": "v4_multiline_headers",
+                    "rule_version": "e8a_v4",
+                    "placement": "inline",
+                    "scope": "answered_direct_text_reads_only",
+                    "e6_subject": "delivered_subject_once",
+                    "table_reconstruction": True,
+                    "dollar_anchor_inheritance": True,
+                    "preserve_headers_across_blanks": True,
+                    "table_scoped_preexisting_vcm": True,
                 }
                 requirements.append("verified_reader_visible_prompt_and_evidence_hashes")
         return {

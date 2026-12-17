@@ -45,10 +45,12 @@ from src.finance.validator import ValidationReport, validate_financial_answer
 E8A_RULE_VERSION = "e8a_v1"
 E8A_V3A_RULE_VERSION = "e8a_v3a"
 E8A_V3B_RULE_VERSION = "e8a_v3b"
+E8A_V4_RULE_VERSION = "e8a_v4"
 E8A_VARIANT_TO_RULE_VERSION: dict[str, str] = {
     "deterministic_complete": E8A_RULE_VERSION,
     "v3a_explicit": E8A_V3A_RULE_VERSION,
     "v3b_bracket_dollar": E8A_V3B_RULE_VERSION,
+    "v4_multiline_headers": E8A_V4_RULE_VERSION,
 }
 
 # Active ISO 4217 three-letter alphabetic currency codes (standard international reference).
@@ -1619,8 +1621,10 @@ def complete_financial_answer(
             f"Unknown E8a variant {variant!r}; expected one of {tuple(E8A_VARIANT_TO_RULE_VERSION)}."
         )
     active_rule_version = E8A_VARIANT_TO_RULE_VERSION[variant]
-    use_v3_table = variant in ("v3a_explicit", "v3b_bracket_dollar")
-    allow_bracket_dollar = variant == "v3b_bracket_dollar"
+    use_v3_table = variant in ("v3a_explicit", "v3b_bracket_dollar", "v4_multiline_headers")
+    allow_bracket_dollar = variant in ("v3b_bracket_dollar", "v4_multiline_headers")
+    preserve_headers_across_blanks = variant == "v4_multiline_headers"
+    allow_table_scoped_vcm = variant == "v4_multiline_headers"
 
     t0 = perf_counter()
     clean_cited = list(dict.fromkeys(str(cid) for cid in cited_ids if str(cid).strip()))
@@ -1729,6 +1733,7 @@ def complete_financial_answer(
                 body=vp.body,
                 usable_text=vp.usable_text,
                 helpers=rec_helpers,
+                preserve_headers_across_blanks=preserve_headers_across_blanks,
             )
             v3_entries_by_page[cid] = page_recs
             cited_entries.extend(page_recs)
@@ -1804,6 +1809,7 @@ def complete_financial_answer(
     shared_limitations: list[str] = []
     targeted_currency_tokens: list[str] = []
     targeted_scale_tokens: list[str] = []
+    table_verified_vcm_fields: set[str] = set()
 
     for af in answer_fields:
         if af.quantity_class in ("percent", "count_or_unscaled", "ratio", "date_or_code"):
@@ -2485,6 +2491,14 @@ def complete_financial_answer(
             anchor_below_offsets=anchor_below_offsets,
         )
         field_decisions.append(fd)
+        if (
+            len(candidates) == 1
+            and isinstance(candidates[0], ReconstructedEntry)
+            and candidates[0].in_table
+            and not candidates[0].alignment_uncertain
+            and bool(af.periods and candidates[0].periods and set(candidates[0].periods).intersection(af.periods))
+        ):
+            table_verified_vcm_fields.add(af.field_id)
         proposed_edits.append((af.start, af.end, formatted, fd, af.abs_decimal))
 
     if not proposed_edits:
@@ -2575,9 +2589,18 @@ def complete_financial_answer(
         )
     for _, _, _, edited_fd, edited_abs in sorted_edits:
         if edited_abs in after_vcm_mags:
-            rejection_reasons.append(
-                f"unresolved_value_context_mismatch_on_edited_field:{edited_fd.field_id}"
-            )
+            if (
+                allow_table_scoped_vcm
+                and edited_abs in before_vcm_mags
+                and edited_fd.field_id in table_verified_vcm_fields
+            ):
+                shared_limitations.append(
+                    "preexisting_frozen_e1_vcm_resolved_by_verified_table_column"
+                )
+            else:
+                rejection_reasons.append(
+                    f"unresolved_value_context_mismatch_on_edited_field:{edited_fd.field_id}"
+                )
 
     # Invariant 4: Targeted omissions resolved
     after_codes = {str(f.get("code")) for f in flags_after}
